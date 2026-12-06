@@ -215,13 +215,18 @@ class InstallerApp:
             _stop_running_app()
             if self.silent:
                 time.sleep(0.8)  # let Windows release file locks from the closing app
+            dest = os.path.abspath(dest)
             os.makedirs(dest, exist_ok=True)
+            dest_real = os.path.realpath(dest)
 
             with zipfile.ZipFile(payload, "r") as zf:
                 members = zf.infolist()
                 total = max(1, len(members))
                 for i, info in enumerate(members, 1):
-                    zf.extract(info, dest)
+                    target_real = os.path.realpath(os.path.join(dest_real, info.filename))
+                    if os.path.commonpath([dest_real, target_real]) != dest_real:
+                        raise RuntimeError(f"Cale nesigură în arhiva de instalare: {info.filename}")
+                    zf.extract(info, dest_real)
                     if i % 8 == 0 or i == total:
                         pct = 5 + int((i / total) * 85)
                         self._set_status(f"Se extrag fișierele… {pct}%", pct)

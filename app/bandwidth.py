@@ -257,7 +257,7 @@ class BandwidthManager:
     - Exposes torrent listing and pause/resume/alt-speed controls for Desktop & Web Remote.
     """
 
-    def __init__(self, cooldown_seconds=120):
+    def __init__(self, cooldown_seconds=15):
         self._lock = threading.Lock()
         self._active = False
         self._was_manual = False
@@ -367,6 +367,8 @@ class BandwidthManager:
 
     def control_torrent(self, settings: dict, tid: str, action: str):
         """Pause or resume a torrent by id/hash (action in {'pause', 'resume'})."""
+        if action not in ("pause", "resume"):
+            raise ValueError(f"Invalid torrent action: {action!r}")
         url = self._builtin_url(settings, start=True)
         if not url:
             raise RuntimeError("Motorul BitTorrent integrat nu este disponibil.")

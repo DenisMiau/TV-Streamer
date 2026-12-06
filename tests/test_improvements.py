@@ -472,6 +472,109 @@ def test_dovi_and_media_badges():
         assert config.media_badges(mkv_path) == ["4K", "HDR", "RO"]
 
 
+def test_speed_and_security_hardening():
+    import json
+    import subprocess
+    from app import opensubtitles, updater
+
+    # 1. Transmission 4.0.5 high-speed settings.json pre-patch verified natively by daemon
+    with tempfile.TemporaryDirectory() as tmp:
+        torrent_engine._patch_transmission_settings(tmp, tmp)
+        daemon = torrent_engine.find_daemon()
+        out = subprocess.run([daemon, "--config-dir", tmp, "--dump-settings"], capture_output=True, text=True, check=True)
+        cfg = json.loads(out.stderr or out.stdout)
+        assert cfg["peer-socket-tos"] == "default", cfg["peer-socket-tos"]
+        assert cfg["utp-enabled"] is False
+        assert cfg["tcp-enabled"] is True
+        assert cfg["cache-size-mb"] == 128
+        assert cfg["peer-limit-global"] == 600
+        assert cfg["peer-limit-per-torrent"] == 200
+        assert cfg["upload-slots-per-torrent"] == 14
+        assert cfg["encryption"] == 0
+        assert cfg["download-queue-enabled"] is False
+
+    # 2. Updater repo slug validation
+    try:
+        updater._request_latest_json("../evil/path")
+        raise AssertionError("Expected ValueError for invalid repo slug")
+    except ValueError:
+        pass
+
+    # 3. Bandwidth control action validation
+    bm = bandwidth.BandwidthManager()
+    try:
+        bm.control_torrent({}, "1", "drop_database")
+        raise AssertionError("Expected ValueError for invalid torrent action")
+    except ValueError:
+        pass
+
+    # 4. OpenSubtitles SSRF protection (blocks loopback/LAN and non-HTTPS download URLs)
+    orig_api = opensubtitles._api
+    try:
+        opensubtitles._api = lambda *a, **kw: {"link": "http://127.0.0.1:19091/transmission/rpc"}
+        try:
+            opensubtitles.download_srt(123, "fakekey", os.path.join(tempfile.gettempdir(), "x.srt"))
+            raise AssertionError("Expected RuntimeError for non-HTTPS/loopback subtitle link")
+        except RuntimeError:
+            pass
+        opensubtitles._api = lambda *a, **kw: {"link": "https://192.168.1.1/evil.srt"}
+        try:
+            opensubtitles.download_srt(123, "fakekey", os.path.join(tempfile.gettempdir(), "x.srt"))
+            raise AssertionError("Expected RuntimeError for LAN subtitle link")
+        except RuntimeError:
+            pass
+    finally:
+        opensubtitles._api = orig_api
+
+    # 5. TMDB poster downloader rejects LAN/non-HTTPS URLs
+    assert tmdb._download_poster("http://127.0.0.1:8780/secret", os.path.join(tempfile.gettempdir(), "no.jpg")) == ""
+    assert tmdb._download_poster("https://192.168.1.10/img.jpg", os.path.join(tempfile.gettempdir(), "no.jpg")) == ""
+
+    # 6. Fast Patch Update detection & ZIP security validation (PE header + Zip-Slip)
+    import zipfile
+    orig_req = updater._request_latest_json
+    try:
+        updater._request_latest_json = lambda repo, timeout=6.0: {
+            "tag_name": "v1.0.2",
+            "body": "Fast patch",
+            "html_url": "https://github.com/DenisMiau/TV-Streamer/releases/tag/v1.0.2",
+            "assets": [
+                {"name": "TV_Streamer_Patch.zip", "browser_download_url": "https://github.com/DenisMiau/TV-Streamer/releases/download/v1.0.2/TV_Streamer_Patch.zip", "size": 4_500_000},
+                {"name": "TV.Streamer.Setup.exe", "browser_download_url": "https://github.com/DenisMiau/TV-Streamer/releases/download/v1.0.2/TV.Streamer.Setup.exe", "size": 140_000_000},
+            ],
+        }
+        rel = updater.check_latest_release("DenisMiau/TV-Streamer", current_version="1.0.1")
+        assert rel and rel["has_update"] and rel["patch_url"].endswith("TV_Streamer_Patch.zip")
+        assert rel["download_url"].endswith("TV.Streamer.Setup.exe")
+    finally:
+        updater._request_latest_json = orig_req
+
+    with tempfile.TemporaryDirectory() as tmp:
+        good_zip = os.path.join(tmp, "good.zip")
+        with zipfile.ZipFile(good_zip, "w") as zf:
+            zf.writestr("TV Streamer.exe", b"MZ" + b"\x00" * 64)
+        updater.validate_patch_zip(good_zip)
+
+        bad_pe = os.path.join(tmp, "bad_pe.zip")
+        with zipfile.ZipFile(bad_pe, "w") as zf:
+            zf.writestr("TV Streamer.exe", b"<html>not an exe</html>")
+        try:
+            updater.validate_patch_zip(bad_pe)
+            raise AssertionError("Expected ValueError for non-PE exe in patch")
+        except ValueError:
+            pass
+
+        slip_zip = os.path.join(tmp, "slip.zip")
+        with zipfile.ZipFile(slip_zip, "w") as zf:
+            zf.writestr("TV Streamer.exe", b"MZ\x00\x00")
+            zf.writestr("../../escaped.txt", b"pwn")
+        try:
+            updater.validate_patch_zip(slip_zip)
+            raise AssertionError("Expected ValueError for Zip-Slip path in patch")
+        except ValueError:
+            pass
+
+
 if __name__ == "__main__":
     test_lan_ip()
     test_bandwidth_manual_and_cooldown()
@@ -488,4 +591,5 @@ if __name__ == "__main__":
     test_trailer_and_theme_tokens()
     test_updater()
     test_dovi_and_media_badges()
+    test_speed_and_security_hardening()
     print("ALL IMPROVEMENT TESTS PASSED")

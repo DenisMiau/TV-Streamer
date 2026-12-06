@@ -3,12 +3,14 @@ import json
 import logging
 import os
 import re
+import shutil
 import subprocess
 import sys
 import threading
 import urllib.error
 import urllib.parse
 import urllib.request
+import zipfile
 
 from . import config
 from .version import APP_VERSION, GITHUB_REPO
@@ -23,6 +25,9 @@ _TRUSTED_HOSTS = (
     "release-assets.githubusercontent.com",
     "github-releases.githubusercontent.com",
 )
+_REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+_MAX_INSTALLER_BYTES = 300 * 1024 * 1024  # 300 MB safety cap
+_MAX_PATCH_BYTES = 35 * 1024 * 1024       # 35 MB safety cap for fast patch zip
 
 
 def parse_version(v: str) -> tuple[int, ...]:
@@ -50,6 +55,8 @@ def _is_trusted_github_url(url: str) -> bool:
 
 
 def _request_latest_json(repo: str, timeout: float = 6.0) -> dict | None:
+    if not _REPO_RE.match(str(repo or "")):
+        raise ValueError(f"Invalid GitHub repository slug: {repo!r}")
     url = f"https://api.github.com/repos/{repo}/releases/latest"
     req = urllib.request.Request(
         url,
@@ -85,16 +92,21 @@ def check_latest_release(repo: str = GITHUB_REPO, current_version: str = APP_VER
         return None
     assets = data.get("assets") or []
     best_asset = None
+    patch_asset = None
     for a in assets:
         name = str(a.get("name") or "")
+        low = name.lower()
         url = str(a.get("browser_download_url") or "")
-        if not name.lower().endswith(".exe") or not _is_trusted_github_url(url):
+        if not _is_trusted_github_url(url):
             continue
-        if "setup" in name.lower():
-            best_asset = a
-            break
-        if best_asset is None:
-            best_asset = a
+        if low.endswith(".zip") and "patch" in low:
+            patch_asset = a
+            continue
+        if low.endswith(".exe"):
+            if "setup" in low:
+                best_asset = a
+            elif best_asset is None:
+                best_asset = a
 
     html_url = str(data.get("html_url") or f"https://github.com/{repo}/releases/latest")
     if not _is_trusted_github_url(html_url):
@@ -109,6 +121,9 @@ def check_latest_release(repo: str = GITHUB_REPO, current_version: str = APP_VER
         "download_url": str(best_asset.get("browser_download_url") or "") if best_asset else "",
         "asset_name": str(best_asset.get("name") or "TV Streamer Setup.exe") if best_asset else "",
         "size": int(best_asset.get("size") or 0) if best_asset else 0,
+        "patch_url": str(patch_asset.get("browser_download_url") or "") if patch_asset else "",
+        "patch_name": str(patch_asset.get("name") or "") if patch_asset else "",
+        "patch_size": int(patch_asset.get("size") or 0) if patch_asset else 0,
         "html_url": html_url,
     }
 
@@ -132,7 +147,10 @@ def download_installer(url: str, dest_path: str | None = None, progress=None, ca
             if final_url and not _is_trusted_github_url(final_url):
                 raise ValueError(f"Redirected to untrusted host: {final_url}")
             total = int(resp.headers.get("Content-Length") or 0)
+            if total > _MAX_INSTALLER_BYTES:
+                raise ValueError("Update installer exceeds maximum allowed size.")
             written = 0
+            header_checked = False
             with open(tmp_path, "wb") as out:
                 while True:
                     if cancel_event and cancel_event.is_set():
@@ -140,10 +158,18 @@ def download_installer(url: str, dest_path: str | None = None, progress=None, ca
                     chunk = resp.read(131072)
                     if not chunk:
                         break
-                    out.write(chunk)
+                    if not header_checked:
+                        header_checked = True
+                        if not chunk.startswith(b"MZ"):
+                            raise ValueError("Downloaded update is not a valid Windows executable.")
                     written += len(chunk)
+                    if written > _MAX_INSTALLER_BYTES:
+                        raise ValueError("Update installer exceeds maximum allowed size.")
+                    out.write(chunk)
                     if progress and total > 0:
                         progress(min(0.99, written / total))
+            if written < 1024:
+                raise ValueError("Downloaded update file is incomplete.")
         os.replace(tmp_path, dest_path)
         if progress:
             progress(1.0)
@@ -166,3 +192,120 @@ def launch_silent_installer(installer_path: str) -> None:
     if getattr(sys, "frozen", False):
         cmd.extend(["--dir", os.path.dirname(os.path.abspath(sys.executable))])
     subprocess.Popen(cmd, close_fds=True)
+
+
+def validate_patch_zip(zip_path: str) -> None:
+    """Verify a downloaded patch zip is safe (no Zip-Slip) and contains a valid PE TV Streamer.exe."""
+    with zipfile.ZipFile(zip_path, "r") as zf:
+        names = zf.namelist()
+        if "TV Streamer.exe" not in names:
+            raise ValueError("Patch archive is missing TV Streamer.exe.")
+        base = os.path.realpath(os.path.dirname(os.path.abspath(zip_path)))
+        for info in zf.infolist():
+            target = os.path.realpath(os.path.join(base, info.filename))
+            if os.path.commonpath([base, target]) != base:
+                raise ValueError(f"Unsafe path in patch archive: {info.filename}")
+        with zf.open("TV Streamer.exe", "r") as ef:
+            head = ef.read(2)
+        if head != b"MZ":
+            raise ValueError("TV Streamer.exe inside patch is not a valid Windows executable.")
+
+
+def download_patch(url: str, dest_path: str | None = None, progress=None, cancel_event=None) -> str:
+    """Download and verify a compact (~4.5 MB) TV_Streamer_Patch.zip from GitHub Releases."""
+    if not _is_trusted_github_url(url):
+        raise ValueError("Untrusted patch download URL.")
+    if not dest_path:
+        upd_dir = os.path.join(config.DATA_DIR, "updates")
+        os.makedirs(upd_dir, exist_ok=True)
+        dest_path = os.path.join(upd_dir, "TV_Streamer_Patch.zip")
+    else:
+        os.makedirs(os.path.dirname(os.path.abspath(dest_path)), exist_ok=True)
+
+    tmp_path = f"{dest_path}.{os.getpid()}.{threading.get_ident()}.tmp"
+    req = urllib.request.Request(url, headers={"User-Agent": f"TV-Streamer/{APP_VERSION}"})
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            final_url = resp.geturl()
+            if final_url and not _is_trusted_github_url(final_url):
+                raise ValueError(f"Redirected to untrusted host: {final_url}")
+            total = int(resp.headers.get("Content-Length") or 0)
+            if total > _MAX_PATCH_BYTES:
+                raise ValueError("Patch archive exceeds maximum allowed size.")
+            written = 0
+            header_checked = False
+            with open(tmp_path, "wb") as out:
+                while True:
+                    if cancel_event and cancel_event.is_set():
+                        raise RuntimeError("Update download cancelled.")
+                    chunk = resp.read(131072)
+                    if not chunk:
+                        break
+                    if not header_checked:
+                        header_checked = True
+                        if not chunk.startswith(b"PK\x03\x04"):
+                            raise ValueError("Downloaded patch is not a valid ZIP archive.")
+                    written += len(chunk)
+                    if written > _MAX_PATCH_BYTES:
+                        raise ValueError("Patch archive exceeds maximum allowed size.")
+                    out.write(chunk)
+                    if progress and total > 0:
+                        progress(min(0.99, written / total))
+        validate_patch_zip(tmp_path)
+        os.replace(tmp_path, dest_path)
+        if progress:
+            progress(1.0)
+        return dest_path
+    except Exception:
+        if os.path.exists(tmp_path):
+            try:
+                os.remove(tmp_path)
+            except OSError:
+                pass
+        raise
+
+
+def apply_patch_and_restart(patch_zip_path: str) -> None:
+    """Apply a verified ~4.5 MB patch zip over the running frozen app and relaunch in ~2 seconds."""
+    if not getattr(sys, "frozen", False):
+        raise RuntimeError("Fast patch update requires the installed executable.")
+    validate_patch_zip(patch_zip_path)
+    app_dir = os.path.dirname(os.path.abspath(sys.executable))
+    upd_dir = os.path.join(config.DATA_DIR, "updates")
+    stage_dir = os.path.join(upd_dir, "stage")
+    if os.path.isdir(stage_dir):
+        shutil.rmtree(stage_dir, ignore_errors=True)
+    os.makedirs(stage_dir, exist_ok=True)
+    stage_real = os.path.realpath(stage_dir)
+
+    with zipfile.ZipFile(patch_zip_path, "r") as zf:
+        for info in zf.infolist():
+            target = os.path.realpath(os.path.join(stage_real, info.filename))
+            if os.path.commonpath([stage_real, target]) != stage_real:
+                raise ValueError(f"Unsafe path in patch archive: {info.filename}")
+            zf.extract(info, stage_real)
+
+    pid = os.getpid()
+    exe_path = os.path.join(app_dir, "TV Streamer.exe")
+    bat_path = os.path.join(upd_dir, "apply_patch.cmd")
+    script = (
+        "@echo off\r\n"
+        "setlocal\r\n"
+        "set /a tries=0\r\n"
+        ":waitloop\r\n"
+        f"tasklist /FI \"PID eq {pid}\" 2>NUL | find /I \"{pid}\" >NUL\r\n"
+        "if not errorlevel 1 (\r\n"
+        "  set /a tries+=1\r\n"
+        "  if %tries% LSS 30 (\r\n"
+        "    ping -n 1 -w 400 127.0.0.1 >NUL\r\n"
+        "    goto waitloop\r\n"
+        "  )\r\n"
+        ")\r\n"
+        f"xcopy /Y /E /I /Q \"{stage_real}\\*\" \"{app_dir}\\\" >NUL\r\n"
+        f"start \"\" \"{exe_path}\"\r\n"
+        f"rmdir /S /Q \"{stage_real}\" 2>NUL\r\n"
+        "del \"%~f0\" 2>NUL\r\n"
+    )
+    with open(bat_path, "w", encoding="utf-8") as fh:
+        fh.write(script)
+    subprocess.Popen(["cmd.exe", "/c", bat_path], creationflags=_NO_WINDOW, close_fds=True)

@@ -2,7 +2,7 @@
 
 Run anytime after making code changes:
     .\\.venv\\Scripts\\python.exe build_exe.py
-Include your local API keys & FileList credentials as defaults in the bundle:
+Include your local API keys & preferences (never FileList credentials) as defaults:
     .\\.venv\\Scripts\\python.exe build_exe.py --with-keys
 """
 import json
@@ -27,6 +27,7 @@ PORTABLE_KEYS = (
     "opensubtitles_api_key",
     "auto_play_next",
     "web_remote_enabled",
+    "embed_subtitles",
 )
 
 

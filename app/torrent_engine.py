@@ -104,6 +104,72 @@ def _default_download_dir(save_dir: str = "", settings: dict | None = None) -> s
         return dl if os.path.isdir(dl) else os.path.expanduser("~")
 
 
+def _patch_transmission_settings(cfg_dir: str, dl_dir: str) -> None:
+    """Pre-configure Transmission's settings.json for maximum Windows fiber download speed.
+
+    Several critical performance options (peer-socket-tos, cache-size-mb, preallocation,
+    upload-slots-per-torrent, tcp-enabled) are only applied from settings.json on startup
+    — NOT via session-set RPC. Patching settings.json before launching transmission-daemon
+    fixes Transmission's slow Windows defaults (DSCP 'le', 4MB cache, uTP throttling).
+    """
+    settings_path = os.path.join(cfg_dir, "settings.json")
+    data = {}
+    if os.path.isfile(settings_path):
+        try:
+            with open(settings_path, encoding="utf-8") as fh:
+                loaded = json.load(fh)
+            if isinstance(loaded, dict):
+                data = loaded
+        except (OSError, ValueError):
+            data = {}
+
+    data.update({
+        "download-dir": dl_dir,
+        "incomplete-dir-enabled": False,
+        "rename-partial-files": False,
+        # Maximum fiber throughput on Windows: pure TCP (no libutp throttling), normal DSCP
+        # (never 'le' Low-Effort scavenger class!), 128MB RAM write cache, high peer limits
+        "tcp-enabled": True,
+        "utp-enabled": False,
+        "peer-socket-tos": "default",
+        "cache-size-mb": 128,
+        "prefetch-enabled": True,
+        "preallocation": 1,
+        "peer-limit-global": 600,
+        "peer-limit-per-torrent": 200,
+        "upload-slots-per-torrent": 14,
+        "encryption": 0,  # tolerated: zero unnecessary RC4 CPU overhead, still accepts encrypted peers
+        "port-forwarding-enabled": True,
+        "download-queue-enabled": False,
+        "download-queue-size": 10,
+        "torrent-added-verify-mode": "fast",
+        # Clear any stale speed caps left over from a previous session/crash
+        "alt-speed-enabled": False,
+        "alt-speed-down": 2000,
+        "alt-speed-up": 250,
+        "alt-speed-time-enabled": False,
+        "speed-limit-down-enabled": False,
+        "speed-limit-up-enabled": False,
+        # Strictly local RPC binding
+        "rpc-bind-address": "127.0.0.1",
+        "rpc-whitelist": "127.0.0.1,::1",
+        "rpc-whitelist-enabled": True,
+    })
+
+    tmp = f"{settings_path}.{os.getpid()}.{threading.get_ident()}.tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(data, fh, indent=2, ensure_ascii=False)
+        os.replace(tmp, settings_path)
+    except OSError as e:
+        log.warning("Could not write optimized Transmission settings.json: %s", e)
+        try:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+        except OSError:
+            pass
+
+
 class TransmissionEngine:
     """Manages an embedded headless transmission-daemon bound strictly to 127.0.0.1."""
 
@@ -158,6 +224,7 @@ class TransmissionEngine:
             cfg_dir = os.path.join(config.DATA_DIR, "transmission")
             os.makedirs(cfg_dir, exist_ok=True)
             dl_dir = _default_download_dir(default_download_dir, settings)
+            _patch_transmission_settings(cfg_dir, dl_dir)
 
             cmd = [
                 daemon,
@@ -176,7 +243,7 @@ class TransmissionEngine:
                 env["CURL_CA_BUNDLE"] = ca_bundle
                 env["SSL_CERT_FILE"] = ca_bundle
             log.info("Starting built-in Transmission daemon on 127.0.0.1:%s (dir=%s, ca=%s)", self.port, dl_dir, bool(ca_bundle))
-            self._proc = subprocess.Popen(
+            proc = subprocess.Popen(
                 cmd,
                 cwd=os.path.dirname(daemon),
                 env=env,
@@ -184,13 +251,14 @@ class TransmissionEngine:
                 stderr=subprocess.DEVNULL,
                 creationflags=_NO_WINDOW,
             )
+            self._proc = proc
 
-        # Wait for RPC endpoint to become ready
+        # Wait for RPC endpoint to become ready (use local `proc` ref to avoid race with stop())
         deadline = time.time() + 8.0
         ready = False
         while time.time() < deadline:
-            if self._proc.poll() is not None:
-                raise RuntimeError(f"Built-in Transmission daemon exited early (code {self._proc.returncode}).")
+            if proc.poll() is not None:
+                raise RuntimeError(f"Built-in Transmission daemon exited early (code {proc.returncode}).")
             try:
                 self._rpc("session-get", {"fields": ["version"]}, timeout=1.5)
                 ready = True
@@ -201,27 +269,42 @@ class TransmissionEngine:
             self.stop()
             raise RuntimeError("Built-in Transmission daemon did not respond on local RPC.")
 
-        # Optimize Transmission for high-speed fiber downloads on Windows (TCP, 64MB disk cache,
-        # high peer limits, and always clear any stale alt-speed cap from a previous crash)
+        # Reinforce live RPC session settings (128MB cache, TCP-only, 200 peers/torrent, no stale caps)
         try:
             self._rpc("session-set", {
                 "alt-speed-enabled": False,
-                "alt-speed-down": 500,
-                "alt-speed-up": 100,
+                "alt-speed-down": 2000,
+                "alt-speed-up": 250,
                 "alt-speed-time-enabled": False,
                 "speed-limit-down-enabled": False,
                 "speed-limit-up-enabled": False,
                 "port-forwarding-enabled": True,
                 "utp-enabled": False,
-                "cache-size-mb": 64,
-                "encryption": "preferred",
-                "peer-limit-global": 500,
-                "peer-limit-per-torrent": 150,
-                "download-queue-size": 5,
+                "cache-size-mb": 128,
+                "encryption": "tolerated",
+                "peer-limit-global": 600,
+                "peer-limit-per-torrent": 200,
+                "download-queue-enabled": False,
+                "download-queue-size": 10,
             }, timeout=3.0)
         except Exception:  # noqa: BLE001
             pass
         return self.base_url
+
+    def _boost_torrent(self, info: dict) -> None:
+        tid = info.get("id")
+        if tid is None:
+            return
+        try:
+            self._rpc("torrent-set", {
+                "ids": [tid],
+                "peer-limit": 200,
+                "bandwidthPriority": 1,  # High priority
+                "honorsSessionLimits": True,
+            }, timeout=3.0)
+            self._rpc("torrent-reannounce", {"ids": [tid]}, timeout=3.0)
+        except Exception:  # noqa: BLE001
+            pass
 
     def add_torrent_file(self, torrent_path: str, save_dir: str = "", settings: dict | None = None) -> dict:
         torrent_path = os.path.abspath(torrent_path)
@@ -235,11 +318,13 @@ class TransmissionEngine:
             "metainfo": b64,
             "download-dir": target_dir,
             "paused": False,
+            "peer-limit": 200,
         }, timeout=10.0)
         if resp.get("result") != "success":
             raise RuntimeError(f"Transmission error: {resp.get('result') or 'unknown'}")
         args = resp.get("arguments") or {}
         info = args.get("torrent-added") or args.get("torrent-duplicate") or {}
+        self._boost_torrent(info)
         log.info("Added torrent to built-in engine: %s -> %s", info.get("name", os.path.basename(torrent_path)), target_dir)
         return info
 
@@ -253,11 +338,14 @@ class TransmissionEngine:
             "filename": magnet_url,
             "download-dir": target_dir,
             "paused": False,
+            "peer-limit": 200,
         }, timeout=10.0)
         if resp.get("result") != "success":
             raise RuntimeError(f"Transmission error: {resp.get('result') or 'unknown'}")
         args = resp.get("arguments") or {}
-        return args.get("torrent-added") or args.get("torrent-duplicate") or {}
+        info = args.get("torrent-added") or args.get("torrent-duplicate") or {}
+        self._boost_torrent(info)
+        return info
 
     def stop(self):
         with self._lock:

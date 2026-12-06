@@ -3,6 +3,7 @@ import logging
 import os
 import re
 import shutil
+import sys
 import threading
 import time
 import webbrowser
@@ -1107,7 +1108,11 @@ class MainWindow(QMainWindow):
             self._download_and_apply_update(info)
 
     def _download_and_apply_update(self, info: dict):
-        url = (info.get("download_url") or "").strip()
+        use_patch = bool(getattr(sys, "frozen", False) and (info.get("patch_url") or "").strip())
+        url = (info.get("patch_url") if use_patch else info.get("download_url") or "").strip()
+        if not url:
+            url = (info.get("download_url") or "").strip()
+            use_patch = False
         if not url:
             webbrowser.open(info.get("html_url") or "https://github.com/DenisMiau/TV-Streamer/releases/latest")
             return
@@ -1126,6 +1131,8 @@ class MainWindow(QMainWindow):
         pd.show()
 
         def work(progress):
+            if use_patch:
+                return updater.download_patch(url, progress=progress, cancel_event=cancel_ev)
             return updater.download_installer(url, progress=progress, cancel_event=cancel_ev)
 
         def done(path):
@@ -1134,7 +1141,10 @@ class MainWindow(QMainWindow):
                 return
             self.status(self.t("update_launching"))
             try:
-                updater.launch_silent_installer(path)
+                if use_patch:
+                    updater.apply_patch_and_restart(path)
+                else:
+                    updater.launch_silent_installer(path)
                 self._quitting = True
                 QApplication.quit()
             except Exception as exc:  # noqa: BLE001

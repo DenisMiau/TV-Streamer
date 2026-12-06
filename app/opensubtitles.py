@@ -8,7 +8,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from . import tmdb
+from . import dlna, tmdb
 
 BASE_URL = "https://api.opensubtitles.com/api/v1"
 USER_AGENT = "TVStreamer v1.0"
@@ -114,8 +114,11 @@ def download_srt(file_id, api_key, dest_path):
     link = (resp.get("link") or "").strip()
     if not link:
         raise RuntimeError("OpenSubtitles did not return a download link (daily quota may be reached).")
-    if not (link.startswith("https://") or link.startswith("http://")):
-        raise RuntimeError("OpenSubtitles returned an invalid download link.")
+    if not link.startswith("https://"):
+        raise RuntimeError("OpenSubtitles returned a non-HTTPS download link.")
+    host = (urllib.parse.urlparse(link).hostname or "").strip()
+    if not host or dlna.is_lan_ip(host):
+        raise RuntimeError("OpenSubtitles returned an unsafe download host.")
     req = urllib.request.Request(link, headers={"User-Agent": USER_AGENT})
     with urllib.request.urlopen(req, timeout=15) as r:
         raw = r.read(5 * 1024 * 1024)

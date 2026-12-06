@@ -526,7 +526,7 @@ const I18N = {
   }
 };
 let lang = localStorage.getItem('tvs_lang') || 'en';
-let kindFilter = 'all', viewMode = localStorage.getItem('tvs_view') || 'grid', activeSeriesKey = null, activeSeason = null, popForYou = false, subOffset = 0.0;
+let kindFilter = 'all', viewMode = localStorage.getItem('tvs_view') || 'grid', activeSeriesKey = null, activeSeason = null, libSeriesKeys = [], popForYou = false, subOffset = 0.0;
 let library = [], continueWatching = [], pickedId = null, pickedTracks = null, lastStatus = null, lastSys = null, lastTvs = [], lastDl = null, flResults = [], flMetaCache = {}, flPage = 1, popPage = 1, osResults = [], dlItems = [], popItems = [];
 const $ = id => document.getElementById(id);
 const T = k => (I18N[lang] || I18N.en)[k];
@@ -704,8 +704,8 @@ function setViewMode(m){
   if(m !== 'grid') activeSeriesKey = null;
   renderLib();
 }
-function openSeries(key){
-  activeSeriesKey = key;
+function openSeries(idx){
+  activeSeriesKey = (typeof idx === 'number' ? libSeriesKeys[idx] : idx) || null;
   activeSeason = null;
   renderLib();
 }
@@ -782,13 +782,21 @@ function renderLib(){
   movies.forEach(m => cards.push({is_series: false, title: m.title || m.name, year: m.year || '', id: m.id, has_poster: m.has_poster, badges: m.badges || [], watched: m.watched, pos: m.pos}));
   cards.sort((a,b) => a.title.localeCompare(b.title));
 
+  libSeriesKeys = [];
   el.className = 'poster-grid';
   el.innerHTML = cards.map(c => {
     const img = c.has_poster ? `<img src="/api/poster?id=${c.id}" loading="lazy" alt="">` : esc(c.title);
     const b = c.badges.length ? `<span class="p-badge">${esc(c.badges.slice(0,2).join(' · '))}</span>` : '';
     const tr = c.is_series ? `<span class="p-ep">${c.epCount} ep</span>` : (c.watched ? `<span class="p-chk">✓</span>` : '');
     const prog = (!c.is_series && c.pos > 60) ? `<div class="p-prog"><div style="width:35%"></div></div>` : '';
-    const onclick = c.is_series ? `openSeries(${JSON.stringify(c.key).replace(/"/g, '&quot;')})` : `openPicker(${c.id})`;
+    let onclick;
+    if(c.is_series){
+      const sIdx = libSeriesKeys.length;
+      libSeriesKeys.push(c.key);
+      onclick = `openSeries(${sIdx})`;
+    } else {
+      onclick = `openPicker(${c.id})`;
+    }
     return `<div class="p-card" onclick="${onclick}"><div class="p-thumb">${img}${b}${tr}${prog}</div><div class="p-title" title="${esc(c.title)}">${esc(c.title)}</div><div class="p-sub">${esc(c.year || (c.is_series ? T('tab_series') : ''))}</div></div>`;
   }).join('');
 }
@@ -1214,7 +1222,7 @@ async function openPopTrailer(idx){
       title: it.title || '', year: it.year || ''
     });
     const r = await api('/api/trailer?' + q.toString());
-    if(r.url) window.open(r.url, '_blank', 'noopener');
+    if(r.url && r.url.startsWith('https://www.youtube.com/')) window.open(r.url, '_blank', 'noopener,noreferrer');
   } catch(e){ $('status').textContent = T('error') + e.message; }
 }
 async function findPopOnFL(idx){
@@ -1291,12 +1299,16 @@ class WebRemoteServer:
         self.playing_title = ""
         self.playing_path = ""
         self._playing_credits_start = None
+        self._credits_dwell_sec = 0
+        self._credits_advanced_for = None
         self._last_pos_save = 0.0
         self.last_state = "STOPPED"
         self.last_pos = 0
         self.last_dur = 0
         self._active_stream_path = None
         self._active_raw_srt = None
+        self._active_audio_idx = None
+        self._active_probe_info = None
         self._sub_offset = 0.0
         self._pop_posters = {}
         self._items = []
@@ -1362,8 +1374,10 @@ class WebRemoteServer:
 
     def _get_item(self, idx: int) -> str:
         with self._lock:
-            if not self._items:
-                self._scan_library()
+            has_items = bool(self._items)
+        if not has_items:
+            self._scan_library()
+        with self._lock:
             if 0 <= idx < len(self._items):
                 return self._items[idx]
         raise KeyError("Video not found in library")
@@ -1430,7 +1444,6 @@ class WebRemoteServer:
             items.append({
                 "id": i,
                 "name": _pretty(p),
-                "path": p,
                 "kind": "tv" if is_tv else "movie",
                 "series_title": (cached.get("title") or title or _pretty(p)) if is_tv else "",
                 "title": cached.get("title") or title or _pretty(p),
@@ -1468,17 +1481,21 @@ class WebRemoteServer:
             lang = config.guess_srt_language(ext)
             subs.append({"type": "external", "path": ext, "lang": lang, "label": f"External: {os.path.basename(ext)}"})
         if path.lower().endswith(".mkv"):
+            sub_idx = 0
             for t in mkv.list_tracks(path):
-                if t["kind"] == "subtitle" and t["codec"] in mkv.TEXT_SUB_CODECS:
-                    lbl = language_name(t["language"])
-                    if t["name"]:
-                        lbl += f" – {t['name']}"
-                    if t["forced"]:
-                        lbl += " (forced)"
-                    subs.append({
-                        "type": "embedded", "track": t["number"], "codec": t["codec"],
-                        "lang": t["language"], "forced": bool(t["forced"]), "label": f"Embedded: {lbl}",
-                    })
+                if t["kind"] == "subtitle":
+                    if t["codec"] in mkv.TEXT_SUB_CODECS:
+                        lbl = language_name(t["language"])
+                        if t["name"]:
+                            lbl += f" – {t['name']}"
+                        if t["forced"]:
+                            lbl += " (forced)"
+                        subs.append({
+                            "type": "embedded", "track": t["number"], "codec": t["codec"],
+                            "lang": t["language"], "forced": bool(t["forced"]), "sub_idx": sub_idx,
+                            "label": f"Embedded: {lbl}",
+                        })
+                    sub_idx += 1
         best = 0
         if pref:
             scored = []
@@ -1506,16 +1523,26 @@ class WebRemoteServer:
         if kind == "embedded":
             track_no = int(sub_spec["track"])
             codec = sub_spec.get("codec", "S_TEXT/UTF8")
+            sub_idx = int(sub_spec.get("sub_idx", 0))
             cache = config.cache_path(path, track_no)
             if os.path.isfile(cache):
                 with open(cache, "rb") as f:
                     return f.read()
-            data = mkv.extract_srt(path, track_no, codec).encode("utf-8")
-            os.makedirs(config.CACHE_DIR, exist_ok=True)
-            tmp = f"{cache}.{os.getpid()}.{threading.get_ident()}.tmp"
-            with open(tmp, "wb") as f:
-                f.write(data)
-            os.replace(tmp, cache)
+            text = ""
+            if transcoder.ffmpeg_path():
+                try:
+                    text = transcoder.extract_subtitle_srt(path, sub_idx)
+                except Exception:  # noqa: BLE001
+                    text = ""
+            if not text.strip():
+                text = mkv.extract_srt(path, track_no, codec)
+            data = text.encode("utf-8")
+            if data.strip():
+                os.makedirs(config.CACHE_DIR, exist_ok=True)
+                tmp = f"{cache}.{os.getpid()}.{threading.get_ident()}.tmp"
+                with open(tmp, "wb") as f:
+                    f.write(data)
+                os.replace(tmp, cache)
             return data
         return None
 
@@ -1544,6 +1571,8 @@ class WebRemoteServer:
                 )
         self._active_stream_path = stream_path
         self._active_raw_srt = srt_bytes
+        self._active_audio_idx = audio_idx
+        self._active_probe_info = info
         entry = self.media_server.publish(stream_path, None if embed_sub else shifted)
         local_ip = dlna.local_ip_towards(r.ip)
         url, didl = self.media_server.didl(entry, _pretty(path), local_ip)
@@ -1554,6 +1583,8 @@ class WebRemoteServer:
                 self._seek_after_start(r, max(0, pos - 5))
         self.playing_title = _pretty(path)
         self.playing_path = path
+        self._credits_dwell_sec = 0
+        self._credits_advanced_for = None
         credits_st = (info or {}).get("credits_start")
         if credits_st is None and shifted:
             credits_st = subtitles.last_dialogue_end_sec(shifted, duration=(info or {}).get("duration") or 0)
@@ -1578,8 +1609,17 @@ class WebRemoteServer:
         if (r and self._active_stream_path and self._active_raw_srt
                 and self.last_state in ("PLAYING", "PAUSED_PLAYBACK")):
             pos = max(0, self.last_pos)
+            settings = self._settings_getter()
             shifted = subtitles.shift_srt(self._active_raw_srt, self._sub_offset)
-            entry = self.media_server.publish(self._active_stream_path, shifted)
+            embed_sub = bool(settings.get("embed_subtitles", False)) and bool(shifted and shifted.strip()) and transcoder.is_available()
+            stream_path = self._active_stream_path
+            if embed_sub and self.playing_path:
+                stream_path = transcoder.convert_audio_to_ac3(
+                    self.playing_path, self._active_probe_info, audio_idx=self._active_audio_idx,
+                    srt_bytes=shifted, sub_lang=settings.get("preferred_subtitle") or "rum",
+                )
+                self._active_stream_path = stream_path
+            entry = self.media_server.publish(stream_path, None if embed_sub else shifted)
             local_ip = dlna.local_ip_towards(r.ip)
             url, didl = self.media_server.didl(entry, self.playing_title or "Video", local_ip)
             r.load(url, didl)
@@ -1720,7 +1760,7 @@ class WebRemoteServer:
                     elif parsed.path == "/api/queue":
                         with srv._lock:
                             q_snap = list(srv.queue)
-                        self._json(200, {"queue": [{"name": _pretty(p), "path": p} for p in q_snap]})
+                        self._json(200, {"queue": [{"name": _pretty(p)} for p in q_snap]})
                     elif parsed.path == "/api/lang":
                         settings = srv._settings_getter()
                         lang = settings.get("ui_language", "en")
@@ -1936,16 +1976,43 @@ class WebRemoteServer:
                                 thr = transcoder.watched_threshold(srv.last_dur, srv._playing_credits_start)
                                 positions = settings.setdefault("positions", {})
                                 changed = False
-                                if st["position"] > 60 and st["position"] < thr:
-                                    positions[srv.playing_path] = st["position"]
-                                    changed = (time.time() - srv._last_pos_save > 15)
-                                elif st["position"] >= thr:
-                                    positions.pop(srv.playing_path, None)
-                                    watched = settings.setdefault("watched", [])
-                                    if not any(os.path.normcase(w) == os.path.normcase(srv.playing_path) for w in watched):
-                                        watched.append(srv.playing_path)
-                                        settings.setdefault("watched_at", {})[srv.playing_path] = int(time.time())
-                                        changed = True
+                                if st["position"] < thr:
+                                    srv._credits_dwell_sec = 0
+                                    if st["position"] > 60:
+                                        positions[srv.playing_path] = st["position"]
+                                        changed = (time.time() - srv._last_pos_save > 15)
+                                elif st["state"] == "PLAYING":
+                                    srv._credits_dwell_sec += 1
+                                    if srv._credits_dwell_sec >= 2:  # ~4-5s continuous playback in end credits
+                                        positions.pop(srv.playing_path, None)
+                                        watched = settings.setdefault("watched", [])
+                                        if not any(os.path.normcase(w) == os.path.normcase(srv.playing_path) for w in watched):
+                                            watched.append(srv.playing_path)
+                                            settings.setdefault("watched_at", {})[srv.playing_path] = int(time.time())
+                                            changed = True
+                                        if srv._credits_advanced_for != srv.playing_path and srv.sleep_mode != "end":
+                                            nxt = None
+                                            with srv._lock:
+                                                if srv.queue:
+                                                    nxt = srv.queue.pop(0)
+                                            if nxt is None and settings.get("auto_play_next"):
+                                                folder = os.path.dirname(srv.playing_path)
+                                                try:
+                                                    sibs = sorted(
+                                                        (os.path.join(folder, n) for n in os.listdir(folder)
+                                                         if n.lower().endswith(VIDEO_EXTENSIONS) and "sample" not in n.lower()),
+                                                        key=lambda x: x.lower(),
+                                                    )
+                                                    nc = os.path.normcase(srv.playing_path)
+                                                    for si, sp in enumerate(sibs):
+                                                        if os.path.normcase(sp) == nc and si + 1 < len(sibs):
+                                                            nxt = sibs[si + 1]
+                                                            break
+                                                except OSError:
+                                                    pass
+                                            if nxt:
+                                                srv._credits_advanced_for = srv.playing_path
+                                                threading.Thread(target=srv._play_file, args=(nxt,), daemon=True).start()
                                 if changed:
                                     srv._last_pos_save = time.time()
                                     try:

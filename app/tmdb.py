@@ -9,7 +9,7 @@ import time
 import urllib.parse
 import urllib.request
 
-from . import config, subtitles
+from . import config, dlna, subtitles
 
 TMDB_CACHE = os.path.join(config.CACHE_DIR, "tmdb")
 
@@ -69,7 +69,8 @@ def _request_json(url, api_key):
 def _download_poster(img_url, poster_local):
     if not img_url:
         return ""
-    if not (img_url.startswith("https://") or img_url.startswith("http://")):
+    parsed_img = urllib.parse.urlparse(img_url)
+    if parsed_img.scheme != "https" or not parsed_img.hostname or dlna.is_lan_ip(parsed_img.hostname):
         return ""
     if os.path.isfile(poster_local) and os.path.getsize(poster_local) > 0:
         return poster_local
