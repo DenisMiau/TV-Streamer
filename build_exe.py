@@ -31,8 +31,19 @@ PORTABLE_KEYS = (
 )
 
 
+RELEASE_DEFAULTS = {
+    "ui_language": "ro",
+    "preferred_subtitle": "rum",
+    "auto_play_next": True,
+    "web_remote_enabled": True,
+    "embed_subtitles": True,
+}
+
+
 def make_ico():
     os.makedirs(ASSETS, exist_ok=True)
+    if os.environ.get("CI"):
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     app = QApplication.instance() or QApplication([])
     icon = make_app_icon()
     pm = icon.pixmap(256, 256)
@@ -42,7 +53,17 @@ def make_ico():
 
 def make_bundled_defaults():
     os.makedirs(ASSETS, exist_ok=True)
-    current = config.load_settings()
+    if os.environ.get("CI") or not os.path.isfile(config.SETTINGS_FILE):
+        current = dict(config.DEFAULTS)
+        current.update(RELEASE_DEFAULTS)
+    else:
+        current = config.load_settings()
+    env_tmdb = os.environ.get("TVSTREAMER_TMDB_API_KEY", "").strip()
+    env_osub = os.environ.get("TVSTREAMER_OPENSUBTITLES_API_KEY", "").strip()
+    if env_tmdb:
+        current["tmdb_api_key"] = env_tmdb
+    if env_osub:
+        current["opensubtitles_api_key"] = env_osub
     subset = {k: current[k] for k in PORTABLE_KEYS if k in current and current[k] != ""}
     with open(BUNDLED_CFG, "w", encoding="utf-8") as f:
         json.dump(subset, f, indent=2, ensure_ascii=False)

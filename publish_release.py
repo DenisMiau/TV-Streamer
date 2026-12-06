@@ -75,7 +75,7 @@ def _git(args, check=True, capture=False):
     return _run(["git", "-c", f"safe.directory={safe_root}", *args], check=check, capture=capture)
 
 
-def _git_push_changes(ver: str, notes: str):
+def _git_push_changes(ver: str, notes: str, push_tag: bool = False):
     if not os.path.isdir(os.path.join(ROOT, ".git")):
         print("Note: not a git repo yet — skipping git push.")
         return
@@ -87,6 +87,12 @@ def _git_push_changes(ver: str, notes: str):
     else:
         print("Git working tree already clean.")
     _git(["push", "origin", "HEAD"])
+    if push_tag:
+        tag = f"v{ver}"
+        _git(["tag", "-f", "-a", tag, "-m", notes or f"TV Streamer {tag}"])
+        _git(["push", "origin", f"refs/tags/{tag}", "--force"])
+        print(f"\nTag {tag} pushed — GitHub Actions will build and publish the release automatically:")
+        print(f"https://github.com/{GITHUB_REPO}/actions/workflows/release.yml")
 
 
 def _gh_api(method: str, url: str, token: str, payload=None, raw_bytes=None, content_type="application/json"):
@@ -163,6 +169,7 @@ def main():
     ap.add_argument("version", help="New version number, e.g. 1.0.2")
     ap.add_argument("notes", nargs="?", default="", help="Release notes shown in users' update pop-up")
     ap.add_argument("--full", action="store_true", help="Also rebuild & upload full TV Streamer Setup.exe (140 MB)")
+    ap.add_argument("--ci", action="store_true", help="Push commit + tag v<version> and let GitHub Actions build & publish transparently")
     ap.add_argument("--no-push", action="store_true", help="Skip git add/commit/push")
     args = ap.parse_args()
 
@@ -170,6 +177,10 @@ def main():
 
     # 1. Run test suite before building
     _run([sys.executable, os.path.join(ROOT, "tests", "test_improvements.py")])
+
+    if args.ci:
+        _git_push_changes(ver, args.notes, push_tag=True)
+        return
 
     # 2. Build TV Streamer.exe + compact ~4.5 MB patch zip
     _run([sys.executable, os.path.join(ROOT, "build_exe.py"), "--with-keys"])

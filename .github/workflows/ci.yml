@@ -1,0 +1,73 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Windows Unit Tests (Python 3.14)
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.14
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+          cache: "pip"
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Cache Transmission 4.0.5 daemon
+        id: cache-transmission
+        uses: actions/cache@v4
+        with:
+          path: tools/transmission
+          key: transmission-4.0.5-win64-v1
+
+      - name: Download & extract Transmission 4.0.5 daemon
+        if: steps.cache-transmission.outputs.cache-hit != 'true'
+        run: |
+          $msi = Join-Path $env:RUNNER_TEMP "transmission-4.0.5-x64.msi"
+          $out = Join-Path $env:RUNNER_TEMP "tr_extract"
+          Invoke-WebRequest -Uri "https://github.com/transmission/transmission/releases/download/4.0.5/transmission-4.0.5-x64.msi" -OutFile $msi
+          $p = Start-Process -FilePath "msiexec.exe" -ArgumentList "/a `"$msi`" /qn TARGETDIR=`"$out`"" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "msiexec extraction failed with exit code $($p.ExitCode)" }
+          New-Item -ItemType Directory -Force -Path "tools\transmission" | Out-Null
+          $daemon = Get-ChildItem -Path $out -Recurse -Filter "transmission-daemon.exe" | Select-Object -First 1
+          if (-not $daemon) { throw "transmission-daemon.exe not found in extracted MSI" }
+          $srcDir = $daemon.DirectoryName
+          Copy-Item (Join-Path $srcDir "transmission-daemon.exe") "tools\transmission\" -Force
+          foreach ($pattern in @("libcrypto*.dll", "libcurl*.dll", "libssl*.dll", "zlib*.dll")) {
+            Get-ChildItem -Path $srcDir -Filter $pattern | Copy-Item -Destination "tools\transmission\" -Force
+          }
+          Get-ChildItem "tools\transmission"
+
+      - name: Verify Transmission daemon
+        run: |
+          .\tools\transmission\transmission-daemon.exe --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Run unit test suite
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          python tests/test_improvements.py
