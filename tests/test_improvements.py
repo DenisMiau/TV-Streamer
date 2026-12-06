@@ -1,0 +1,491 @@
+"""Offline unit tests for LAN security, BandwidthManager cooldown/manual-limit, SRT translation, Cinemeta fallback, and i18n."""
+import os
+import sys
+import tempfile
+import threading
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from app import bandwidth, config, dlna, filelist, i18n, media_server, mkv, subtitles, tmdb, torrent_engine, transcoder  # noqa: E402
+from app.web_server import HTML_PAGE, WebRemoteServer, is_lan_ip  # noqa: E402
+import app.ui.filelist_dialog  # noqa: E402, F401
+import app.ui.main_window  # noqa: E402, F401
+import app.ui.popular_dialog  # noqa: E402, F401
+import app.ui.settings_dialog  # noqa: E402, F401
+
+
+def test_lan_ip():
+    for ok in ("127.0.0.1", "::1", "192.168.1.50", "10.0.0.5", "172.16.4.2", "::ffff:192.168.0.10", "169.254.1.2"):
+        assert is_lan_ip(ok), f"Expected LAN IP: {ok}"
+    for bad in ("8.8.8.8", "1.1.1.1", "203.0.113.9", "not-an-ip"):
+        assert not is_lan_ip(bad), f"Expected non-LAN IP: {bad}"
+
+
+def test_bandwidth_manual_and_cooldown():
+    calls = []
+    bm = bandwidth.BandwidthManager(cooldown_seconds=0.15)
+    state = {"alt": True}  # User already enabled turtle mode manually!
+    bm._builtin_url = lambda settings=None, start=False: "http://127.0.0.1:19091"
+    bm._get_alt_speed_raw = lambda url: state["alt"]
+    bm._set_alt_speed_raw = lambda url, en: (calls.append(en), state.__setitem__("alt", en))
+    cfg = {}
+
+    # 1. Manual limit preserved
+    bm.set_streaming(True, cfg)
+    bm.set_streaming(False, cfg, immediate=True)
+    assert calls == [], f"Manual alt-speed should not be touched, got {calls}"
+
+    # 2. Automatic enable + cooldown disable
+    state["alt"] = False
+    bm.set_streaming(True, cfg)
+    assert calls == [True] and state["alt"] is True
+    bm.set_streaming(False, cfg)  # starts cooldown
+    assert state["alt"] is True, "Should still be active during cooldown"
+    time.sleep(0.25)
+    assert calls == [True, False] and state["alt"] is False, f"Expected disable after cooldown, got {calls}"
+
+    # 3. Resume cancels cooldown
+    calls.clear()
+    bm.set_streaming(True, cfg)
+    bm.set_streaming(False, cfg)
+    time.sleep(0.05)
+    bm.set_streaming(True, cfg)  # cancels timer
+    time.sleep(0.2)
+    assert calls == [True], f"Cooldown should have been cancelled, got {calls}"
+    bm.set_streaming(False, cfg, immediate=True)
+    assert calls == [True, False]
+
+
+def test_subtitles_translate_and_shift():
+    sample = (
+        "1\n00:00:01,000 --> 00:00:03,000\nHello world\n\n"
+        "2\n00:00:04,500 --> 00:00:06,000\nLine one\nLine two\n"
+    ).encode("utf-8")
+    shifted = subtitles.shift_srt(sample, 1.5).decode("utf-8")
+    assert "00:00:02,500 --> 00:00:04,500" in shifted
+
+    orig_gt = subtitles._google_translate_text
+    orig_cache = subtitles.TRANSLATE_CACHE
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            subtitles.TRANSLATE_CACHE = tmp
+            subtitles._google_translate_text = lambda txt, tl: txt.replace("Hello world", "Salut lume").replace("Line one", "Linia unu").replace("Line two", "Linia doi")
+            out = subtitles.translate_srt(sample, target_lang="rum").decode("utf-8")
+            assert "00:00:01,000 --> 00:00:03,000\nSalut lume" in out
+            assert "00:00:04,500 --> 00:00:06,000\nLinia unu\nLinia doi" in out
+    finally:
+        subtitles._google_translate_text = orig_gt
+        subtitles.TRANSLATE_CACHE = orig_cache
+
+
+def test_cinemeta_fallback_and_cache_hit():
+    orig_cache = tmdb.TMDB_CACHE
+    orig_cm = tmdb._fetch_cinemeta
+    calls = []
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmdb.TMDB_CACHE = tmp
+
+            def fake_cm(title, year, is_tv, key):
+                calls.append(title)
+                return {
+                    "title": title, "year": year or "2024", "rating": 8.5,
+                    "overview": "Test overview", "poster_path": "",
+                }
+
+            tmdb._fetch_cinemeta = fake_cm
+            info1 = tmdb.fetch_info("Dune.Part.Two.2024.1080p.WEB-DL.mkv", api_key="", ui_lang="ro")
+            info2 = tmdb.fetch_info("Dune.Part.Two.2024.1080p.WEB-DL.mkv", api_key="", ui_lang="ro")
+            assert info1 and info1["title"] == "Dune Part Two" and info1["rating"] == 8.5
+            assert info2 == info1
+            assert len(calls) == 1, f"Expected disk cache hit on 2nd call, got {len(calls)} calls"
+    finally:
+        tmdb.TMDB_CACHE = orig_cache
+        tmdb._fetch_cinemeta = orig_cm
+
+
+def test_i18n_and_html():
+    import re
+    en_keys = set(i18n.STRINGS["en"].keys())
+    ro_keys = set(i18n.STRINGS["ro"].keys())
+    assert en_keys == ro_keys, f"Mismatched i18n keys: {en_keys ^ ro_keys}"
+    # Verify positional-only tr(lang, key, /, **kwargs) accepts lang= and key= placeholders without TypeError
+    assert "Română" in i18n.tr("ro", "status_translating", lang="Română")
+    assert "RO" in i18n.tr("ro", "translated_sub_label", lang="RO", name="track_3")
+    assert "Română" in i18n.tr("ro", "status_translated", lang="Română")
+    en_blk = re.search(r"en:\s*\{(.*?)\n  \},\s*\n  ro:", HTML_PAGE, re.S).group(1)
+    ro_blk = re.search(r"ro:\s*\{(.*?)\n  \}\s*\n\};", HTML_PAGE, re.S).group(1)
+    strip_str = lambda s: re.sub(r"'[^']*'|`[^`]*`", "''", s)
+    js_en = set(re.findall(r"\b([a-zA-Z0-9_]+)\s*:", strip_str(en_blk)))
+    js_ro = set(re.findall(r"\b([a-zA-Z0-9_]+)\s*:", strip_str(ro_blk)))
+    assert js_en == js_ro, f"Mismatched Web Remote JS i18n keys: {js_en ^ js_ro}"
+    for marker in (
+        "langSel", "X-Req", "tabMovies", "btnTranslateSub", "btnSearchOS", "btnSyncApply", "dlCard",
+        "downloadOS(${idx})", "ctrlDlIdx(${idx})", "findPopOnFL(${idx})",
+    ):
+        assert marker in HTML_PAGE, f"Missing UI element: {marker}"
+    for removed in ("/api/open_torrent", "/api/download_url", "uploadTorrent", "promptDownloadUrl"):
+        assert removed not in HTML_PAGE, f"Dead endpoint/function still in HTML: {removed}"
+    js = re.search(r"<script>(.*?)</script>", HTML_PAGE, re.S).group(1)
+    defs = set(re.findall(r"(?:async\s+)?function\s+([A-Za-z_]\w*)\s*\(", js))
+    calls = set(re.findall(r'onclick="[^"\n]*?(?<!\.)\b([A-Za-z_]\w*)\s*\(', HTML_PAGE))
+    missing = calls - defs - {"if", "$", "encodeURIComponent", "window"}
+    assert not missing, f"Undefined onclick handlers in HTML_PAGE: {missing}"
+
+
+def test_web_subtitle_path_restriction():
+    with tempfile.TemporaryDirectory() as tmp:
+        vid_dir = os.path.join(tmp, "movies")
+        subs_dir = os.path.join(vid_dir, "Subs")
+        other_dir = os.path.join(tmp, "secret")
+        cache_dir = os.path.join(tmp, "cache")
+        os.makedirs(subs_dir)
+        os.makedirs(other_dir)
+        os.makedirs(cache_dir)
+
+        video = os.path.join(vid_dir, "movie.mkv")
+        ok_sub1 = os.path.join(vid_dir, "movie.ro.srt")
+        ok_sub2 = os.path.join(subs_dir, "Romanian.srt")
+        ok_cache = os.path.join(cache_dir, "tr_123.ro.srt")
+        bad_secret = os.path.join(other_dir, "settings.json")
+        bad_outside_srt = os.path.join(other_dir, "leak.srt")
+        bad_non_srt = os.path.join(vid_dir, "notes.txt")
+        for p in (video, ok_sub1, ok_sub2, ok_cache, bad_secret, bad_outside_srt, bad_non_srt):
+            with open(p, "w", encoding="utf-8") as fh:
+                fh.write("test")
+
+        orig_cache = config.CACHE_DIR
+        try:
+            config.CACHE_DIR = cache_dir
+            assert WebRemoteServer._is_allowed_subtitle_path(ok_sub1, video)
+            assert WebRemoteServer._is_allowed_subtitle_path(ok_sub2, video)
+            assert WebRemoteServer._is_allowed_subtitle_path(ok_cache, video)
+            assert not WebRemoteServer._is_allowed_subtitle_path(bad_secret, video)
+            assert not WebRemoteServer._is_allowed_subtitle_path(bad_outside_srt, video)
+            assert not WebRemoteServer._is_allowed_subtitle_path(bad_non_srt, video)
+            assert not WebRemoteServer._is_allowed_subtitle_path("", video)
+        finally:
+            config.CACHE_DIR = orig_cache
+
+
+def test_dlna_security_and_parse_time():
+    assert dlna._validate_lan_url("http://192.168.1.128:9197/dmr") == "http://192.168.1.128:9197/dmr"
+    for bad_url in (
+        "file:///etc/passwd",
+        "ftp://192.168.1.1/a",
+        "http://8.8.8.8/dmr",
+        "http://100.64.0.1/dmr",
+        "http://example.com/dmr",
+    ):
+        try:
+            dlna._validate_lan_url(bad_url)
+            raise AssertionError(f"Expected ValueError for {bad_url}")
+        except ValueError:
+            pass
+    assert dlna.probe_ip("not-an-ip") is None
+    assert dlna.probe_ip("8.8.8.8") is None
+    assert dlna.parse_time("01:02:03") == 3723
+    assert dlna.parse_time("12:34") == 754
+    assert dlna.parse_time("45") == 45
+    assert dlna.parse_time("NOT_IMPLEMENTED") == 0
+
+
+def test_bdecode_and_security_helpers():
+    val, _ = bandwidth._bdecode(b"d4:infod4:name7:abc.mkv6:lengthi12345eee")
+    assert val[b"info"][b"length"] == 12345
+    for malformed in (
+        b"",
+        b"l" * 40 + b"e" * 40,
+        b"-5:hello",
+        b"99:short",
+        b"l3:abc",
+        b"d3:key",
+    ):
+        try:
+            bandwidth._bdecode(malformed)
+            raise AssertionError(f"Expected ValueError for {malformed!r}")
+        except ValueError:
+            pass
+    assert "SECRET123" not in bandwidth.scrub_secrets("https://filelist.io/api.php?passkey=SECRET123&id=5")
+    try:
+        bandwidth.open_magnet_link("https://example.com/evil.exe")
+        raise AssertionError("Expected ValueError for non-magnet URI")
+    except ValueError:
+        pass
+
+
+def test_config_thread_safe_and_mkv_empty():
+    orig_data, orig_file = config.DATA_DIR, config.SETTINGS_FILE
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            config.DATA_DIR = tmp
+            config.SETTINGS_FILE = os.path.join(tmp, "settings.json")
+            errors = []
+
+            def worker(n):
+                try:
+                    for i in range(10):
+                        config.save_settings({"worker": n, "iter": i})
+                except Exception as exc:  # noqa: BLE001
+                    errors.append(exc)
+
+            threads = [threading.Thread(target=worker, args=(k,)) for k in range(6)]
+            for th in threads:
+                th.start()
+            for th in threads:
+                th.join()
+            assert not errors, f"Concurrent save_settings failed: {errors}"
+            loaded = config.load_settings()
+            assert "worker" in loaded
+
+            empty_mkv = os.path.join(tmp, "empty.mkv")
+            with open(empty_mkv, "wb") as fh:
+                fh.write(b"")
+            assert mkv.extract_srt(empty_mkv, 1) == ""
+            entry = media_server.MediaEntry(empty_mkv)
+            assert len(entry.token) == 24
+    finally:
+        config.DATA_DIR, config.SETTINGS_FILE = orig_data, orig_file
+
+
+def test_filelist_helpers():
+    assert not filelist.is_configured({"fl_user": "u", "fl_passkey": ""})
+    assert filelist.is_configured({"fl_user": "u", "fl_passkey": "pk123"})
+    rw = filelist.rewrite_filelist_url("https://filelist.io/details.php?id=98765", "MYKEY")
+    assert rw == "https://filelist.io/download.php?id=98765&passkey=MYKEY", rw
+    unchanged = filelist.rewrite_filelist_url("https://example.com/a.torrent", "MYKEY")
+    assert unchanged == "https://example.com/a.torrent"
+
+    # Folder routing Movies vs Series
+    st = {"bt_download_dir": r"D:\Filme", "bt_series_dir": r"D:\Seriale"}
+    assert filelist.resolve_save_dir("Dune.2024.1080p.mkv", "Filme HD", st) == r"D:\Filme"
+    assert filelist.resolve_save_dir("Show.S02E03.1080p.mkv", "Seriale HD", st) == r"D:\Seriale"
+
+    # Quality filters + Recommended picker (720p/SD always excluded)
+    sample = [
+        {"id": 1, "name": "Movie.2024.720p.BluRay", "category": "Filme HD", "size_gb": 1.4, "seeders": 30, "freeleech": False},
+        {"id": 4, "name": "Movie.2024.DVDRip.XviD", "category": "Filme SD", "size_gb": 0.9, "seeders": 50, "freeleech": True},
+        {"id": 2, "name": "Movie.2024.1080p.WEB-DL", "category": "Filme HD", "size_gb": 6.5, "seeders": 120, "freeleech": True},
+        {"id": 3, "name": "Movie.2024.2160p.4K.REMUX", "category": "Filme 4K", "size_gb": 65.0, "seeders": 15, "freeleech": False},
+    ]
+    assert filelist.is_low_quality("Movie.2024.720p.BluRay", "Filme HD")
+    assert filelist.is_low_quality("Movie.2024", "Filme SD")
+    assert not filelist.is_low_quality("Movie.2024.1080p.WEB-DL", "Filme HD")
+    assert [r["id"] for r in filelist.filter_results(sample, quality="all")] == [2, 3]
+    assert [r["id"] for r in filelist.filter_results(sample, quality="4k")] == [3]
+    assert [r["id"] for r in filelist.filter_results(sample, quality="1080p+")] == [2, 3]
+    assert [r["id"] for r in filelist.filter_results(sample, freeleech_only=True)] == [2]
+    assert filelist.pick_recommended_id(sample) == 2
+
+
+def test_release_status():
+    import datetime
+    today = datetime.date.today()
+    past_old = (today - datetime.timedelta(days=400)).isoformat()
+    past_recent = (today - datetime.timedelta(days=15)).isoformat()
+    future = (today + datetime.timedelta(days=45)).isoformat()
+
+    # Streaming platform shortcut
+    assert tmdb.fetch_release_status(1, "movie", "", past_recent, source="netflix")["status"] == "streaming"
+    # TV series
+    assert tmdb.fetch_release_status(2, "tv", "", past_recent)["status"] == "streaming"
+    assert tmdb.fetch_release_status(3, "tv", "", future)["status"] == "upcoming"
+    # Old movie (>180 days)
+    assert tmdb.fetch_release_status(4, "movie", "", past_old)["status"] == "streaming"
+    # TMDB release_dates parsing (digital vs cinema vs upcoming)
+    orig_req, orig_cache = tmdb._request_json, tmdb.TMDB_CACHE
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmdb.TMDB_CACHE = tmp
+            tmdb._request_json = lambda url, key: {
+                "results": [{"iso_3166_1": "US", "release_dates": [
+                    {"type": 3, "release_date": past_recent + "T00:00:00.000Z"},
+                ]}]
+            }
+            assert tmdb.fetch_release_status(101, "movie", "fakekey", past_recent)["status"] == "cinema"
+
+            tmdb._request_json = lambda url, key: {
+                "results": [{"iso_3166_1": "US", "release_dates": [
+                    {"type": 3, "release_date": past_recent + "T00:00:00.000Z"},
+                    {"type": 4, "release_date": past_recent + "T00:00:00.000Z"},
+                ]}]
+            }
+            assert tmdb.fetch_release_status(102, "movie", "fakekey", past_recent)["status"] == "streaming"
+
+            tmdb._request_json = lambda url, key: {
+                "results": [{"iso_3166_1": "US", "release_dates": [
+                    {"type": 3, "release_date": future + "T00:00:00.000Z"},
+                ]}]
+            }
+            res = tmdb.fetch_release_status(103, "movie", "fakekey", future)
+            assert res["status"] == "upcoming" and res["date"] == future
+    finally:
+        tmdb._request_json = orig_req
+        tmdb.TMDB_CACHE = orig_cache
+
+
+def test_builtin_torrent_engine():
+    daemon = torrent_engine.find_daemon()
+    assert daemon and daemon.lower().endswith("transmission-daemon.exe"), f"Missing daemon: {daemon}"
+    assert torrent_engine.is_available()
+    bm = bandwidth.BandwidthManager()
+    assert bm._builtin_url({}, start=False) == ""
+
+    # Verify Romanian overview via TMDB + fallback translation in fetch_by_imdb
+    orig_req, orig_cache, orig_tr = tmdb._request_json, tmdb.TMDB_CACHE, tmdb._translate_overview_ro
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmdb.TMDB_CACHE = tmp
+
+            def fake_req(url, key):
+                if "/find/" in url:
+                    return {"movie_results": [{"id": 555}]}
+                if "language=ro-RO" in url:
+                    return {
+                        "title": "Dune: Partea a doua",
+                        "release_date": "2024-03-01",
+                        "vote_average": 8.4,
+                        "runtime": 166,
+                        "genres": [{"name": "SF"}],
+                        "overview": "",
+                        "credits": {"cast": [{"name": "Timothee"}], "crew": [{"job": "Director", "name": "Denis"}]},
+                    }
+                return {"overview": "Paul Atreides unites with the Fremen."}
+
+            tmdb._request_json = fake_req
+            tmdb._translate_overview_ro = lambda txt: "Paul Atreides se unește cu Fremenii."
+            info = tmdb.fetch_by_imdb("tt15239678", is_tv=False, api_key="fakekey", ui_lang="ro")
+            assert info and info["overview"] == "Paul Atreides se unește cu Fremenii."
+            assert info["genres"] == ["SF"]
+    finally:
+        tmdb._request_json = orig_req
+        tmdb.TMDB_CACHE = orig_cache
+        tmdb._translate_overview_ro = orig_tr
+
+    # Verify smart end-credits watched threshold (chapter vs subtitle vs percentage)
+    assert transcoder.watched_threshold(7200, credits_start=6540) == 6540  # exact Credits chapter
+    assert transcoder.watched_threshold(7200, credits_start=1200) == 6840  # ignore early chapter (<85%)
+    assert transcoder.watched_threshold(6000) == 5700                      # 100-min movie -> 95% (5m left)
+    assert transcoder.watched_threshold(9000) == 8640                      # 150-min movie -> capped at 6m left
+    assert transcoder.watched_threshold(2700) == 2565                      # 45-min episode -> 95% (~2.2m left)
+
+    srt_credits = (
+        "1\n00:01:00,000 --> 00:01:03,000\nHello there.\n\n"
+        "2\n01:32:10,000 --> 01:32:15,000\nSee you tomorrow!\n\n"
+        "3\n01:39:00,000 --> 01:39:05,000\nTraducere și adaptare: subs.ro\n"
+    ).encode("utf-8")
+    # Last real dialogue ends at 1:32:15 (5535s, >=88% of 6000s) -> +10s = 5545s (ignores translator credit at 1:39:00!)
+    assert subtitles.last_dialogue_end_sec(srt_credits, duration=6000) == 5545
+
+
+def test_trailer_and_theme_tokens():
+    from app import themes
+    # Headless theme token export (must work for all registered themes)
+    for tid in themes.THEME_ORDER:
+        tok = themes.theme_tokens(tid)
+        for key in ("bg", "card", "card_border", "primary_a", "primary_b", "text", "muted", "btn", "link"):
+            assert key in tok and tok[key].startswith("#"), f"Missing/bad token {key} in theme {tid}"
+    assert themes.theme_tokens("nonexistent_theme") == themes.theme_tokens("default")
+
+    # Trailer URL lookup: picks official YouTube Trailer over teaser, and falls back to YouTube search
+    orig_req, orig_cache = tmdb._request_json, tmdb.TMDB_CACHE
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmdb.TMDB_CACHE = tmp
+
+            def fake_videos(url, key):
+                if "/movie/999/videos" in url:
+                    return {
+                        "results": [
+                            {"site": "YouTube", "type": "Teaser", "official": True, "key": "teaser123"},
+                            {"site": "YouTube", "type": "Trailer", "official": False, "key": "fan456"},
+                            {"site": "YouTube", "type": "Trailer", "official": True, "key": "official789"},
+                        ]
+                    }
+                return {"results": []}
+
+            tmdb._request_json = fake_videos
+            url = tmdb.fetch_trailer_url(tmdb_id=999, media_type="movie", api_key="fakekey", title="Dune", year="2024")
+            assert url == "https://www.youtube.com/watch?v=official789", url
+
+            # Fallback to YouTube search when TMDB returns no videos
+            fb = tmdb.fetch_trailer_url(tmdb_id=888, media_type="movie", api_key="fakekey", title="Dune", year="2024")
+            assert fb.startswith("https://www.youtube.com/results?search_query=") and "Dune" in fb, fb
+    finally:
+        tmdb._request_json = orig_req
+        tmdb.TMDB_CACHE = orig_cache
+
+
+def test_updater():
+    from app import updater
+    assert updater.parse_version("v1.2.3") == (1, 2, 3)
+    assert updater.is_newer("v1.1.0", "1.0.0")
+    assert updater.is_newer("2.0", "1.9.9")
+    assert not updater.is_newer("v1.0.0", "1.0.0")
+    assert not updater.is_newer("0.9.9", "1.0.0")
+    assert updater._is_trusted_github_url("https://github.com/DenisMiau/TV-Streamer/releases/download/v1.1.0/TV.Streamer.Setup.exe")
+    assert not updater._is_trusted_github_url("http://github.com/evil.exe")
+    assert not updater._is_trusted_github_url("https://evil.example.com/TV.Streamer.Setup.exe")
+
+    orig_req = updater._request_latest_json
+    try:
+        updater._request_latest_json = lambda repo, timeout=6.0: {
+            "tag_name": "v1.2.0",
+            "body": "- Viteza mai mare\n- Compatibilitate Vortex",
+            "html_url": "https://github.com/DenisMiau/TV-Streamer/releases/tag/v1.2.0",
+            "assets": [
+                {"name": "notes.txt", "browser_download_url": "https://github.com/DenisMiau/TV-Streamer/releases/download/v1.2.0/notes.txt", "size": 100},
+                {"name": "TV.Streamer.Setup.exe", "browser_download_url": "https://github.com/DenisMiau/TV-Streamer/releases/download/v1.2.0/TV.Streamer.Setup.exe", "size": 140_000_000},
+            ],
+        }
+        info = updater.check_latest_release("DenisMiau/TV-Streamer", current_version="1.0.0")
+        assert info and info["has_update"] and info["version"] == "1.2.0"
+        assert info["asset_name"] == "TV.Streamer.Setup.exe"
+        assert info["download_url"].endswith("TV.Streamer.Setup.exe")
+
+        info_same = updater.check_latest_release("DenisMiau/TV-Streamer", current_version="1.2.0")
+        assert info_same and not info_same["has_update"]
+    finally:
+        updater._request_latest_json = orig_req
+
+
+def test_dovi_and_media_badges():
+    # Profile 5 DoVi without HDR must be flagged; hybrid DoVi.HDR must NOT be flagged
+    assert filelist.is_dovi_no_hdr("The.Rings.of.Power.S03.2160p.AMZN.WEB-DL.DD+5.1.Atmos.DoVi.H.265-playWEB")
+    assert not filelist.is_dovi_no_hdr("The.Rings.of.Power.S02.2160p.AMZN.WEB-DL.DDP5.1.HDR.H.265-NTb")
+    assert not filelist.is_dovi_no_hdr("Dune.2024.2160p.WEB-DL.DV.HDR10Plus.H.265")
+
+    # Recommended picker must prefer HDR over DoVi-without-HDR even with more seeders on DoVi
+    sample = [
+        {"id": 10, "name": "Show.S02.2160p.AMZN.WEB-DL.DoVi.H.265-NTb", "category": "TV-Series 4K", "size_gb": 20.0, "seeders": 150, "freeleech": True},
+        {"id": 11, "name": "Show.S02.2160p.AMZN.WEB-DL.HDR.H.265-NTb", "category": "TV-Series 4K", "size_gb": 20.0, "seeders": 80, "freeleech": True},
+    ]
+    assert filelist.pick_recommended_id(sample) == 11
+
+    # Quality + sidecar subtitle badge detection
+    with tempfile.TemporaryDirectory() as tmp:
+        mkv_path = os.path.join(tmp, "Dune.2024.2160p.HDR10.WEB-DL.mkv")
+        ro_srt = os.path.join(tmp, "Dune.2024.2160p.HDR10.WEB-DL.ro.srt")
+        open(mkv_path, "wb").close()
+        open(ro_srt, "w", encoding="utf-8").write("1\n00:00:01,000 --> 00:00:02,000\nSalut\n")
+        assert config.media_badges(mkv_path) == ["4K", "HDR", "RO"]
+
+
+if __name__ == "__main__":
+    test_lan_ip()
+    test_bandwidth_manual_and_cooldown()
+    test_subtitles_translate_and_shift()
+    test_cinemeta_fallback_and_cache_hit()
+    test_i18n_and_html()
+    test_web_subtitle_path_restriction()
+    test_dlna_security_and_parse_time()
+    test_bdecode_and_security_helpers()
+    test_config_thread_safe_and_mkv_empty()
+    test_filelist_helpers()
+    test_release_status()
+    test_builtin_torrent_engine()
+    test_trailer_and_theme_tokens()
+    test_updater()
+    test_dovi_and_media_badges()
+    print("ALL IMPROVEMENT TESTS PASSED")

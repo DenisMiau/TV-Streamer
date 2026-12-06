@@ -1,0 +1,29 @@
+# Python / virtual environments
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+
+# PyInstaller build artifacts & third-party binaries
+build/
+dist/
+build_assets/
+tools/
+*.spec
+
+# Local secrets, logs, caches & backups
+settings.json
+*default_settings.json
+*backup*.json
+*.log
+*.tmp
+cacert.pem
+
+# IDE / OS junk
+.vscode/
+.idea/
+Thumbs.db
+Desktop.ini
+.DS_Store

@@ -1,0 +1,870 @@
+"""FileList search & 1-click torrent download dialog with Cinemeta movie posters and IMDb ratings."""
+import os
+import re
+import webbrowser
+
+from PySide6.QtCore import QObject, QRunnable, QSize, Qt, QThreadPool, QTimer, Signal
+from PySide6.QtGui import QFont, QPixmap
+from PySide6.QtWidgets import (
+    QCheckBox, QComboBox, QDialog, QFrame, QHBoxLayout, QLabel, QLineEdit,
+    QListWidget, QListWidgetItem, QMessageBox, QPushButton, QScrollArea, QVBoxLayout, QWidget,
+)
+
+from .. import config, filelist, i18n, themes, tmdb
+
+_TV_CAT_RE = re.compile(r"serial|tv|series|s\d{1,2}e\d{1,3}|s\d{2}\b", re.IGNORECASE)
+
+
+class _Sig(QObject):
+    done = Signal(object)
+    failed = Signal(str)
+
+
+class _Job(QRunnable):
+    def __init__(self, fn, *args):
+        super().__init__()
+        self.fn, self.args = fn, args
+        self.sig = _Sig()
+
+    def run(self):
+        try:
+            res = self.fn(*self.args)
+        except Exception as e:  # noqa: BLE001
+            self.sig.failed.emit(str(e) or e.__class__.__name__)
+        else:
+            self.sig.done.emit(res)
+
+
+def _restore_dialog_size(dlg, settings: dict, key: str, default_w: int, default_h: int):
+    sz = (settings.get("dialog_sizes") or {}).get(key)
+    if isinstance(sz, list) and len(sz) == 2 and sz[0] >= 360 and sz[1] >= 260:
+        dlg.resize(int(sz[0]), int(sz[1]))
+    else:
+        dlg.resize(default_w, default_h)
+
+
+def _save_dialog_size(dlg, settings: dict, key: str):
+    if dlg.width() >= 360 and dlg.height() >= 260:
+        settings.setdefault("dialog_sizes", {})[key] = [dlg.width(), dlg.height()]
+        try:
+            config.save_settings(settings)
+        except OSError:
+            pass
+
+
+class _TrackedSeriesDialog(QDialog):
+    """Manage tracked TV series (auto-check FileList for new episodes)."""
+
+    def __init__(self, settings: dict, lang: str, on_check_now, parent=None):
+        super().__init__(parent)
+        self.settings = settings
+        self.lang = lang
+        self.on_check_now = on_check_now
+        self._closed = False
+        self.finished.connect(self._on_finished)
+        t = lambda k, **kw: i18n.tr(lang, k, **kw)
+        self.t = t
+        self.setWindowTitle(t("fl_tracked_title"))
+        _restore_dialog_size(self, settings, "tracked_series", 680, 460)
+
+        root = QVBoxLayout(self)
+        root.setSpacing(10)
+        self.list_w = QListWidget()
+        self.list_w.itemDoubleClicked.connect(lambda _: self._toggle_auto())
+        root.addWidget(self.list_w, 1)
+
+        btns = QHBoxLayout()
+        self.check_btn = QPushButton(t("fl_check_now"))
+        self.check_btn.clicked.connect(self._check)
+        self.toggle_btn = QPushButton("⬇ " + t("fl_auto_dl"))
+        self.toggle_btn.clicked.connect(self._toggle_auto)
+        self.rem_btn = QPushButton(t("fl_remove_track"))
+        self.rem_btn.clicked.connect(self._remove)
+        btns.addWidget(self.check_btn)
+        btns.addWidget(self.toggle_btn)
+        btns.addWidget(self.rem_btn)
+        btns.addStretch()
+        close_btn = QPushButton(t("close"))
+        close_btn.clicked.connect(self.accept)
+        btns.addWidget(close_btn)
+        root.addLayout(btns)
+        self._reload()
+
+    def _reload(self):
+        self.list_w.clear()
+        tracked = self.settings.get("tracked_series") or []
+        if not tracked:
+            it = QListWidgetItem(self.t("fl_tracked_empty"))
+            it.setFlags(Qt.NoItemFlags)
+            self.list_w.addItem(it)
+            self.rem_btn.setEnabled(False)
+            self.toggle_btn.setEnabled(False)
+            return
+        self.rem_btn.setEnabled(True)
+        self.toggle_btn.setEnabled(True)
+        for trk in tracked:
+            auto = "⬇ Auto" if trk.get("auto_download") else "🔔 Notify"
+            lbl = f"{trk.get('name', '?')}   [{trk.get('quality', '1080p+')}]   ({auto})"
+            self.list_w.addItem(lbl)
+
+    def _toggle_auto(self):
+        row = self.list_w.currentRow()
+        tracked = self.settings.get("tracked_series") or []
+        if 0 <= row < len(tracked):
+            tracked[row]["auto_download"] = not bool(tracked[row].get("auto_download"))
+            config.save_settings(self.settings)
+            self._reload()
+            self.list_w.setCurrentRow(row)
+
+    def _remove(self):
+        row = self.list_w.currentRow()
+        tracked = self.settings.get("tracked_series") or []
+        if 0 <= row < len(tracked):
+            tracked.pop(row)
+            config.save_settings(self.settings)
+            self._reload()
+
+    def _open_trailer(self, result: dict, info: dict, settings: dict):
+        imdb_id = (result.get("imdb") or "").strip()
+        is_tv = bool(_TV_CAT_RE.search(result.get("category", "") + " " + result.get("name", "")))
+        clean_title, fallback_yr, _ = tmdb.parse_media_query(result.get("name", ""))
+        title = (info or {}).get("title") or clean_title or result.get("name", "")
+        year = str((info or {}).get("year") or fallback_yr or "")
+        api_key = (settings.get("tmdb_api_key") or "").strip()
+        job = _Job(tmdb.fetch_trailer_url, 0, imdb_id, "tv" if is_tv else "movie", api_key, title, year)
+        self._jobs.add(job)
+        job.sig.done.connect(lambda url: (url and webbrowser.open(url)) if not self._closed else None, Qt.QueuedConnection)
+        job.sig.done.connect(lambda *_: self._jobs.discard(job), Qt.QueuedConnection)
+        job.sig.failed.connect(lambda *_: self._jobs.discard(job), Qt.QueuedConnection)
+        QThreadPool.globalInstance().start(job)
+
+    def _on_finished(self):
+        self._closed = True
+        _save_dialog_size(self, self.settings, "tracked_series")
+
+    def _check(self):
+        self.check_btn.setEnabled(False)
+        self.on_check_now(lambda: None if self._closed else self.check_btn.setEnabled(True))
+
+
+class _TorrentDetailsDialog(QDialog):
+    """In-app movie & torrent details modal (poster, IMDb info, cast, genres, stats, 1-click download)."""
+
+    def __init__(self, result: dict, info: dict, settings: dict, lang: str, on_download, on_track=None, parent=None):
+        super().__init__(parent)
+        t = lambda k, **kw: i18n.tr(lang, k, **kw)
+        self.t = t
+        self.settings = settings
+        self._jobs = set()
+        self._closed = False
+        self.finished.connect(self._on_finished)
+        self.setWindowTitle(t("fl_details_title"))
+        _restore_dialog_size(self, settings, "torrent_details", 820, 680)
+        info = info or {}
+        details_url = f"{filelist.BASE_URL}/details.php?id={result['id']}"
+
+        root = QVBoxLayout(self)
+        root.setSpacing(12)
+
+        top = QHBoxLayout()
+        top.setSpacing(16)
+        poster = QLabel("🎬")
+        poster.setFixedSize(140, 210)
+        poster.setAlignment(Qt.AlignCenter)
+        poster.setStyleSheet("background: #16191e; border-radius: 8px; color: #525a66; font-size: 32pt;")
+        p_path = info.get("poster_path")
+        if p_path and os.path.isfile(p_path):
+            pm = QPixmap(p_path)
+            if not pm.isNull():
+                poster.setText("")
+                poster.setPixmap(pm.scaled(140, 210, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation))
+        top.addWidget(poster, 0, Qt.AlignTop)
+
+        meta_col = QVBoxLayout()
+        meta_col.setSpacing(6)
+        clean_title, fallback_yr, _ = tmdb.parse_media_query(result["name"])
+        title_lbl = QLabel(info.get("title") or clean_title or result["name"])
+        title_lbl.setWordWrap(True)
+        tf = QFont()
+        tf.setPointSize(15)
+        tf.setBold(True)
+        title_lbl.setFont(tf)
+        meta_col.addWidget(title_lbl)
+
+        sub_parts = []
+        yr = info.get("year") or fallback_yr
+        if yr:
+            sub_parts.append(str(yr))
+        if info.get("rating"):
+            sub_parts.append(f"★ {info['rating']}/10")
+        if info.get("runtime"):
+            sub_parts.append(info["runtime"])
+        if sub_parts:
+            sub_lbl = QLabel("  •  ".join(sub_parts))
+            sub_lbl.setStyleSheet("color: #f0c05a; font-weight: 600; font-size: 10.5pt;")
+            meta_col.addWidget(sub_lbl)
+
+        if info.get("genres"):
+            g_lbl = QLabel(f"<b>{t('fl_genres')}</b> " + ", ".join(info["genres"]))
+            g_lbl.setWordWrap(True)
+            g_lbl.setStyleSheet("color: #c2c9d4;")
+            meta_col.addWidget(g_lbl)
+        if info.get("director"):
+            d_lbl = QLabel(f"<b>{t('fl_director')}</b> " + ", ".join(info["director"]))
+            d_lbl.setWordWrap(True)
+            d_lbl.setStyleSheet("color: #c2c9d4;")
+            meta_col.addWidget(d_lbl)
+        if info.get("cast"):
+            c_lbl = QLabel(f"<b>{t('fl_cast')}</b> " + ", ".join(info["cast"]))
+            c_lbl.setWordWrap(True)
+            c_lbl.setStyleSheet("color: #c2c9d4;")
+            meta_col.addWidget(c_lbl)
+
+        ov_lbl = QLabel(info.get("overview") or t("fl_no_overview"))
+        ov_lbl.setWordWrap(True)
+        ov_lbl.setStyleSheet("color: #d6dce5; margin-top: 4px;")
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        scroll.setStyleSheet("background: transparent;")
+        ov_wrap = QWidget()
+        ov_lay = QVBoxLayout(ov_wrap)
+        ov_lay.setContentsMargins(0, 0, 4, 0)
+        ov_lay.addWidget(ov_lbl)
+        ov_lay.addStretch()
+        scroll.setWidget(ov_wrap)
+        meta_col.addWidget(scroll, 1)
+        top.addLayout(meta_col, 1)
+        root.addLayout(top, 1)
+
+        # Torrent technical info box
+        box = QFrame()
+        box.setObjectName("details")
+        bl = QVBoxLayout(box)
+        bl.setContentsMargins(12, 10, 12, 10)
+        bl.setSpacing(5)
+        rel = QLabel(result["name"])
+        rel.setWordWrap(True)
+        rel.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        rel.setStyleSheet("color: #eef1f5; font-weight: 600; font-size: 9.2pt;")
+        bl.addWidget(rel)
+        if result.get("small_description"):
+            tags = QLabel(f"{t('fl_tags')} {result['small_description']}")
+            tags.setWordWrap(True)
+            tags.setStyleSheet("color: #9aa4b2; font-size: 8.8pt;")
+            bl.addWidget(tags)
+
+        stat_parts = [
+            f"{result['size_gb']:.2f} GB",
+            f"▲ {result['seeders']} {t('fl_col_seeds')}",
+            f"▼ {result.get('leechers', 0)} {t('fl_leechers').rstrip(':')}",
+        ]
+        if result.get("times_completed"):
+            stat_parts.append(f"{t('fl_completed')} {result['times_completed']}")
+        if result.get("upload_date"):
+            stat_parts.append(f"{t('fl_uploaded')} {result['upload_date']}")
+        if result.get("category"):
+            stat_parts.append(result["category"])
+        badges = []
+        if result.get("dovi_no_hdr") or filelist.is_dovi_no_hdr(result.get("name", "")):
+            badges.append("⚠ " + t("fl_dovi_warn"))
+        if result.get("freeleech"):
+            badges.append("FREELEECH")
+        if result.get("doubleup"):
+            badges.append("2×UP")
+        if result.get("internal"):
+            badges.append("INTERNAL")
+        if badges:
+            stat_parts.insert(0, " • ".join(badges))
+        st_lbl = QLabel("   |   ".join(stat_parts))
+        st_lbl.setWordWrap(True)
+        st_lbl.setStyleSheet("color: #9aa4b2; font-size: 8.8pt;")
+        bl.addWidget(st_lbl)
+        root.addWidget(box)
+
+        # Viewer Reviews (TMDB)
+        rev_hdr = QLabel(t("fl_reviews_hdr"))
+        rev_hdr.setStyleSheet("font-weight: 600; color: #c2c9d4;")
+        root.addWidget(rev_hdr)
+        self.rev_scroll = QScrollArea()
+        self.rev_scroll.setWidgetResizable(True)
+        self.rev_scroll.setMaximumHeight(165)
+        self.rev_scroll.setStyleSheet(
+            "QScrollArea { background: #121726; border: 1px solid #26314c; border-radius: 12px; }"
+        )
+        self.rev_wrap = QWidget()
+        self.rev_lay = QVBoxLayout(self.rev_wrap)
+        self.rev_lay.setContentsMargins(8, 8, 8, 8)
+        self.rev_lay.setSpacing(6)
+        self.rev_status = QLabel(t("fl_reviews_loading"))
+        self.rev_status.setStyleSheet("color: #8a93a0; font-size: 8.8pt;")
+        self.rev_lay.addWidget(self.rev_status)
+        self.rev_lay.addStretch()
+        self.rev_scroll.setWidget(self.rev_wrap)
+        root.addWidget(self.rev_scroll)
+
+        btns = QHBoxLayout()
+        web_btn = QPushButton(t("fl_open_comments"))
+        web_btn.clicked.connect(lambda: webbrowser.open(details_url))
+        btns.addWidget(web_btn)
+        trailer_btn = QPushButton(t("trailer_btn"))
+        trailer_btn.clicked.connect(lambda: self._open_trailer(result, info, settings))
+        btns.addWidget(trailer_btn)
+        if on_track and filelist.is_series(result.get("name", ""), result.get("category", "")):
+            track_btn = QPushButton(t("fl_track_btn"))
+            track_btn.clicked.connect(lambda: on_track(result, info))
+            btns.addWidget(track_btn)
+        btns.addStretch()
+        dl_btn = QPushButton(t("fl_download_btn"))
+        dl_btn.setObjectName("playButton")
+        dl_btn.clicked.connect(lambda: on_download(result, dl_btn))
+        btns.addWidget(dl_btn)
+        close_btn = QPushButton(t("close"))
+        close_btn.clicked.connect(self.accept)
+        btns.addWidget(close_btn)
+        root.addLayout(btns)
+
+        imdb_id = (result.get("imdb") or "").strip()
+        api_key = (settings.get("tmdb_api_key") or "").strip()
+        if imdb_id and api_key:
+            is_tv = bool(_TV_CAT_RE.search(result.get("category", "") + " " + result.get("name", "")))
+            job = _Job(tmdb.fetch_reviews_by_imdb, imdb_id, api_key, is_tv)
+            self._jobs.add(job)
+            job.sig.done.connect(lambda revs: None if self._closed else self._render_reviews(revs))
+            job.sig.failed.connect(lambda _: None if self._closed else self._render_reviews([]))
+            job.sig.done.connect(lambda *_: self._jobs.discard(job))
+            job.sig.failed.connect(lambda *_: self._jobs.discard(job))
+            QThreadPool.globalInstance().start(job)
+        else:
+            self.rev_status.setText(t("fl_reviews_none"))
+
+    def _open_trailer(self, result: dict, info: dict, settings: dict):
+        imdb_id = (result.get("imdb") or "").strip()
+        is_tv = bool(_TV_CAT_RE.search(result.get("category", "") + " " + result.get("name", "")))
+        clean_title, fallback_yr, _ = tmdb.parse_media_query(result.get("name", ""))
+        title = (info or {}).get("title") or clean_title or result.get("name", "")
+        year = str((info or {}).get("year") or fallback_yr or "")
+        api_key = (settings.get("tmdb_api_key") or "").strip()
+        job = _Job(tmdb.fetch_trailer_url, 0, imdb_id, "tv" if is_tv else "movie", api_key, title, year)
+        self._jobs.add(job)
+        job.sig.done.connect(lambda url: (url and webbrowser.open(url)) if not self._closed else None, Qt.QueuedConnection)
+        job.sig.done.connect(lambda *_: self._jobs.discard(job), Qt.QueuedConnection)
+        job.sig.failed.connect(lambda *_: self._jobs.discard(job), Qt.QueuedConnection)
+        QThreadPool.globalInstance().start(job)
+
+    def _on_finished(self):
+        self._closed = True
+        _save_dialog_size(self, self.settings, "torrent_details")
+
+    def _render_reviews(self, reviews):
+        if not reviews:
+            self.rev_status.setText(self.t("fl_reviews_none"))
+            return
+        self.rev_status.hide()
+        # Insert review cards before the trailing stretch
+        for r in reviews:
+            card = QFrame()
+            card.setStyleSheet("background: #171d2e; border: 1px solid #26314c; border-radius: 12px;")
+            cl = QVBoxLayout(card)
+            cl.setContentsMargins(8, 6, 8, 6)
+            cl.setSpacing(3)
+            hdr_parts = [r.get("author") or "User"]
+            if r.get("rating") is not None:
+                hdr_parts.append(f"★ {r['rating']}/10")
+            if r.get("date"):
+                hdr_parts.append(r["date"])
+            hl = QLabel("  •  ".join(hdr_parts))
+            hl.setStyleSheet("color: #f0c05a; font-weight: 600; font-size: 8.6pt;")
+            cl.addWidget(hl)
+            body = QLabel(r.get("content") or "")
+            body.setWordWrap(True)
+            body.setStyleSheet("color: #d4dae3; font-size: 8.6pt;")
+            cl.addWidget(body)
+            self.rev_lay.insertWidget(self.rev_lay.count() - 1, card)
+
+
+class _TorrentCard(QFrame):
+    """Single styled movie/series result card with poster, IMDb rating, badges and Download button."""
+
+    def __init__(self, result: dict, dl_text: str, details_text: str, details_tip: str, on_download, on_details,
+                 rec_text: str = "", theme_id: str = "default", lang: str = "ro", parent=None):
+        super().__init__(parent)
+        self.result = result
+        self.meta_info = None
+        self._on_details = on_details
+        c = themes.theme_tokens(theme_id)
+        self.setObjectName("flCard")
+        self.setStyleSheet(
+            f"QFrame#flCard {{ background: {c['card']}; border: 1px solid {c['card_border']}; border-radius: 15px; }}"
+            f"QFrame#flCard:hover {{ border-color: {c['card_hover_border']}; background: {c['card_hover']}; }}"
+        )
+
+        row = QHBoxLayout(self)
+        row.setContentsMargins(12, 10, 14, 10)
+        row.setSpacing(13)
+
+        self.poster = QLabel("🎬")
+        self.poster.setFixedSize(62, 92)
+        self.poster.setAlignment(Qt.AlignCenter)
+        self.poster.setStyleSheet(
+            f"background: {c['input_bg']}; border: 1px solid {c['card_border']}; border-radius: 10px; color: {c['muted']}; font-size: 20pt;"
+        )
+        self.poster.setCursor(Qt.PointingHandCursor)
+        self.poster.setToolTip(details_tip)
+        self.poster.mousePressEvent = lambda _: self._open_details()
+        row.addWidget(self.poster, 0, Qt.AlignVCenter)
+
+        col = QVBoxLayout()
+        col.setSpacing(3)
+        col.setContentsMargins(0, 2, 0, 2)
+
+        title_row = QHBoxLayout()
+        title_row.setSpacing(8)
+        clean_title, year, _ = tmdb.parse_media_query(result["name"])
+        self.title_lbl = QLabel(clean_title or result["name"])
+        tf = QFont()
+        tf.setPointSize(11)
+        tf.setBold(True)
+        self.title_lbl.setFont(tf)
+        self.title_lbl.setStyleSheet(f"color: {c['text']};")
+        self.title_lbl.setCursor(Qt.PointingHandCursor)
+        self.title_lbl.setToolTip(details_tip)
+        self.title_lbl.mousePressEvent = lambda _: self._open_details()
+        title_row.addWidget(self.title_lbl)
+
+        self.meta_lbl = QLabel(year or "")
+        self.meta_lbl.setStyleSheet("color: #f0c05a; font-weight: 600;")
+        title_row.addWidget(self.meta_lbl)
+        title_row.addStretch()
+        col.addLayout(title_row)
+
+        self.release_lbl = QLabel(result["name"])
+        self.release_lbl.setStyleSheet(f"color: {c['muted']}; font-size: 8.8pt;")
+        self.release_lbl.setWordWrap(False)
+        col.addWidget(self.release_lbl)
+
+        self.overview_lbl = QLabel("")
+        self.overview_lbl.setStyleSheet(f"color: {c['muted']}; font-size: 8.5pt;")
+        self.overview_lbl.hide()
+        col.addWidget(self.overview_lbl)
+
+        badges = QHBoxLayout()
+        badges.setSpacing(6)
+        if rec_text:
+            rec = QLabel("⭐ " + rec_text)
+            rec.setStyleSheet(
+                "background: #163a5f; color: #7dd3fc; border: 1px solid #38bdf8; border-radius: 9px; padding: 2px 8px; "
+                "font-size: 8pt; font-weight: 700;"
+            )
+            badges.addWidget(rec)
+        if result.get("dovi_no_hdr") or filelist.is_dovi_no_hdr(result.get("name", "")):
+            dv = QLabel(i18n.tr(lang, "fl_dovi_warn"))
+            dv.setObjectName("doviWarnBadge")
+            dv.setToolTip(i18n.tr(lang, "fl_dovi_tip"))
+            badges.addWidget(dv)
+        if result.get("freeleech"):
+            fl = QLabel("FREELEECH")
+            fl.setStyleSheet(
+                "background: #423012; color: #fcd34d; border: 1px solid #f59e0b; border-radius: 9px; padding: 2px 8px; "
+                "font-size: 8pt; font-weight: 700;"
+            )
+            badges.addWidget(fl)
+        for text, style in (
+            (f"{result['size_gb']:.2f} GB", "background: #232c45; color: #dbe5ff; border: 1px solid #354266;"),
+            (f"▲ {result['seeders']}", "background: #133827; color: #4ade80; border: 1px solid #22c55e; font-weight: 600;"),
+            (result.get("category") or "", "background: #272145; color: #c4b5fd; border: 1px solid #4c3d82;"),
+        ):
+            if not text:
+                continue
+            b = QLabel(text)
+            b.setStyleSheet(f"{style} border-radius: 9px; padding: 2px 8px; font-size: 8.2pt;")
+            badges.addWidget(b)
+        badges.addStretch()
+        col.addLayout(badges)
+        row.addLayout(col, 1)
+
+        btn_col = QVBoxLayout()
+        btn_col.setSpacing(5)
+        self.dl_btn = QPushButton(dl_text)
+        self.dl_btn.setObjectName("playButton")
+        self.dl_btn.setMinimumHeight(32)
+        self.dl_btn.setMinimumWidth(94)
+        self.dl_btn.clicked.connect(lambda: on_download(result, self.dl_btn))
+        btn_col.addWidget(self.dl_btn)
+
+        self.details_btn = QPushButton(details_text)
+        self.details_btn.setMinimumHeight(28)
+        self.details_btn.setMinimumWidth(94)
+        self.details_btn.setToolTip(details_tip)
+        self.details_btn.clicked.connect(self._open_details)
+        btn_col.addWidget(self.details_btn)
+        row.addLayout(btn_col)
+
+    def _open_details(self):
+        self._on_details(self.result, self.meta_info)
+
+    def apply_meta(self, info: dict):
+        if not info:
+            return
+        self.meta_info = info
+        if info.get("title"):
+            self.title_lbl.setText(info["title"])
+        parts = []
+        if info.get("year"):
+            parts.append(str(info["year"]))
+        if info.get("rating"):
+            parts.append(f"★ {info['rating']}/10")
+        if parts:
+            self.meta_lbl.setText("  •  ".join(parts))
+        ov = (info.get("overview") or "").strip()
+        if ov:
+            if len(ov) > 135:
+                ov = ov[:132].rstrip() + "…"
+            self.overview_lbl.setText(ov)
+            self.overview_lbl.show()
+        poster_path = info.get("poster_path")
+        if poster_path and os.path.isfile(poster_path):
+            pm = QPixmap(poster_path)
+            if not pm.isNull():
+                self.poster.setText("")
+                self.poster.setPixmap(
+                    pm.scaled(62, 92, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)
+                )
+
+
+class FileListDialog(QDialog):
+    def __init__(self, settings, lang, parent=None, initial_query=""):
+        super().__init__(parent)
+        self.settings = settings
+        self.lang = lang
+        self.pool = QThreadPool.globalInstance()
+        self._jobs = set()
+        self._closed = False
+        self._search_gen = 0
+        self._all_results = []
+        self._page = 1
+        self._page_size = 20
+        self.finished.connect(self._mark_closed)
+        t = lambda k, **kw: i18n.tr(self.lang, k, **kw)
+        self.t = t
+
+        self.setWindowTitle(t("fl_title"))
+        _restore_dialog_size(self, settings, "filelist", 1180, 760)
+
+        root = QVBoxLayout(self)
+        root.setSpacing(10)
+
+        bar = QHBoxLayout()
+        self.query_edit = QLineEdit()
+        self.query_edit.setPlaceholderText(t("fl_search_ph"))
+        self.query_edit.returnPressed.connect(lambda: self._do_search(mode="search"))
+        bar.addWidget(self.query_edit, 1)
+
+        self.cat_combo = QComboBox()
+        for key, label_key in (
+            ("video", "fl_cat_video"),
+            ("movies_hd", "fl_cat_movies_hd"),
+            ("movies_4k", "fl_cat_movies_4k"),
+            ("series_hd", "fl_cat_series_hd"),
+            ("series_4k", "fl_cat_series_4k"),
+            ("all", "fl_cat_all"),
+        ):
+            self.cat_combo.addItem(t(label_key), key)
+        bar.addWidget(self.cat_combo)
+
+        self.search_btn = QPushButton(t("fl_search_btn"))
+        self.search_btn.setObjectName("playButton")
+        self.search_btn.clicked.connect(lambda: self._do_search(mode="search"))
+        bar.addWidget(self.search_btn)
+
+        self.popular_btn = QPushButton(t("fl_popular_btn"))
+        self.popular_btn.clicked.connect(lambda: self._do_search(mode="popular"))
+        bar.addWidget(self.popular_btn)
+
+        self.latest_btn = QPushButton(t("fl_latest_btn"))
+        self.latest_btn.clicked.connect(lambda: self._do_search(mode="latest"))
+        bar.addWidget(self.latest_btn)
+        root.addLayout(bar)
+
+        filt = QHBoxLayout()
+        filt.setSpacing(10)
+        self.qual_combo = QComboBox()
+        for qval, qkey in (
+            ("all", "fl_qual_all"),
+            ("1080p+", "fl_qual_1080"),
+            ("4k", "fl_qual_4k"),
+        ):
+            self.qual_combo.addItem(t(qkey), qval)
+        self.qual_combo.currentIndexChanged.connect(self._apply_filters)
+        filt.addWidget(self.qual_combo)
+
+        self.fl_only_check = QCheckBox(t("fl_only_fl"))
+        self.fl_only_check.toggled.connect(self._apply_filters)
+        filt.addWidget(self.fl_only_check)
+        filt.addStretch()
+
+        self.tracked_btn = QPushButton()
+        self.tracked_btn.clicked.connect(self._open_tracked_manager)
+        self._update_tracked_btn()
+        filt.addWidget(self.tracked_btn)
+        root.addLayout(filt)
+
+        c = themes.theme_tokens(settings.get("ui_theme", "default"))
+        self.list_widget = QListWidget()
+        self.list_widget.setSpacing(7)
+        self.list_widget.setStyleSheet(
+            f"QListWidget {{ background: {c['input_bg']}; border: 1px solid {c['card_border']}; border-radius: 16px; padding: 6px; }}"
+            "QListWidget::item { background: transparent; border: none; }"
+            "QListWidget::item:selected { background: transparent; }"
+        )
+        self.list_widget.setVerticalScrollMode(QListWidget.ScrollPerPixel)
+        self.list_widget.itemDoubleClicked.connect(self._double_clicked)
+        root.addWidget(self.list_widget, 1)
+
+        bottom = QHBoxLayout()
+        self.status_lbl = QLabel("")
+        self.status_lbl.setStyleSheet("color: #9aa4b2;")
+        bottom.addWidget(self.status_lbl, 1)
+        self.prev_btn = QPushButton("◀")
+        self.prev_btn.setFixedWidth(40)
+        self.prev_btn.setEnabled(False)
+        self.prev_btn.clicked.connect(lambda: self._go_page(self._page - 1))
+        self.page_lbl = QLabel("")
+        self.page_lbl.setStyleSheet("color: #c2c9d4; font-weight: 600; padding: 0 6px;")
+        self.next_btn = QPushButton("▶")
+        self.next_btn.setFixedWidth(40)
+        self.next_btn.setEnabled(False)
+        self.next_btn.clicked.connect(lambda: self._go_page(self._page + 1))
+        bottom.addWidget(self.prev_btn)
+        bottom.addWidget(self.page_lbl)
+        bottom.addWidget(self.next_btn)
+        bottom.addSpacing(12)
+        close_btn = QPushButton(t("close"))
+        close_btn.clicked.connect(self.reject)
+        bottom.addWidget(close_btn)
+        root.addLayout(bottom)
+
+        if initial_query:
+            self.query_edit.setText(initial_query)
+            QTimer.singleShot(50, lambda: self._do_search(mode="search"))
+        else:
+            QTimer.singleShot(50, lambda: self._do_search(mode="latest"))
+
+    def _mark_closed(self):
+        self._closed = True
+        self._search_gen += 1
+        _save_dialog_size(self, self.settings, "filelist")
+
+    def _run(self, fn, *args, done=None, failed=None):
+        job = _Job(fn, *args)
+        self._jobs.add(job)
+        cleanup = lambda *_: self._jobs.discard(job)
+        if done:
+            job.sig.done.connect(lambda res, cb=done: None if self._closed else cb(res), Qt.QueuedConnection)
+        if failed:
+            job.sig.failed.connect(lambda msg, cb=failed: None if self._closed else cb(msg), Qt.QueuedConnection)
+        job.sig.done.connect(cleanup, Qt.QueuedConnection)
+        job.sig.failed.connect(cleanup, Qt.QueuedConnection)
+        self.pool.start(job)
+
+    def _set_status(self, text, error=False):
+        self.status_lbl.setText(text)
+        self.status_lbl.setStyleSheet("color: #ff6b6b;" if error else "color: #9aa4b2;")
+
+    def _do_search(self, mode="search"):
+        user = (self.settings.get("fl_user") or "").strip()
+        passkey = (self.settings.get("fl_passkey") or "").strip()
+        if not user or not passkey:
+            self._set_status(self.t("fl_not_configured"), error=True)
+            return
+        query = self.query_edit.text().strip() if mode == "search" else ""
+        cat = self.cat_combo.currentData() or "video"
+        self._search_gen += 1
+        gen = self._search_gen
+        self.search_btn.setEnabled(False)
+        self.popular_btn.setEnabled(False)
+        self.latest_btn.setEnabled(False)
+        self._set_status(self.t("fl_searching"))
+
+        def done(results):
+            if gen != self._search_gen:
+                return
+            self.search_btn.setEnabled(True)
+            self.popular_btn.setEnabled(True)
+            self.latest_btn.setEnabled(True)
+            self._all_results = results or []
+            self._page = 1
+            self._render_page()
+
+        def failed(msg):
+            if gen != self._search_gen:
+                return
+            self.search_btn.setEnabled(True)
+            self.popular_btn.setEnabled(True)
+            self.latest_btn.setEnabled(True)
+            self._set_status(msg, error=True)
+
+        if mode == "popular":
+            self._run(filelist.popular, user, passkey, cat, done=done, failed=failed)
+        else:
+            self._run(filelist.search, query, user, passkey, cat, done=done, failed=failed)
+
+    def _apply_filters(self):
+        self._page = 1
+        self._render_page()
+
+    def _filtered_results(self):
+        qual = self.qual_combo.currentData() or "all"
+        fl_only = self.fl_only_check.isChecked()
+        return filelist.filter_results(self._all_results, quality=qual, freeleech_only=fl_only)
+
+    def _go_page(self, p: int):
+        filtered = self._filtered_results()
+        total_pages = max(1, (len(filtered) + self._page_size - 1) // self._page_size)
+        p = max(1, min(p, total_pages))
+        if p == self._page:
+            return
+        self._page = p
+        self._render_page()
+
+    def _render_page(self):
+        self._search_gen += 1
+        gen = self._search_gen
+        filtered = self._filtered_results()
+        total = len(filtered)
+        total_pages = max(1, (total + self._page_size - 1) // self._page_size)
+        self._page = max(1, min(self._page, total_pages))
+        start = (self._page - 1) * self._page_size
+        page_items = filtered[start:start + self._page_size]
+        rec_id = filelist.pick_recommended_id(filtered)
+
+        self.prev_btn.setEnabled(self._page > 1)
+        self.next_btn.setEnabled(self._page < total_pages)
+        self.page_lbl.setText(self.t("page_of", p=self._page, total=total_pages) if total else "")
+
+        self.list_widget.clear()
+        self.list_widget.scrollToTop()
+        cards_by_key = {}
+        for r in page_items:
+            card = _TorrentCard(
+                r, self.t("fl_download_btn"), self.t("fl_details_btn"), self.t("fl_details_tip"),
+                self._download_result, self._show_details,
+                rec_text=self.t("fl_recommended") if r["id"] == rec_id else "",
+                theme_id=self.settings.get("ui_theme", "default"),
+                lang=self.lang,
+                parent=self.list_widget,
+            )
+            item = QListWidgetItem(self.list_widget)
+            item.setSizeHint(QSize(0, 122))
+            item.setData(Qt.UserRole, r)
+            self.list_widget.addItem(item)
+            self.list_widget.setItemWidget(item, card)
+
+            imdb_id = (r.get("imdb") or "").strip()
+            is_tv = bool(_TV_CAT_RE.search(r.get("category", "") + " " + r.get("name", "")))
+            key = ("imdb", imdb_id, is_tv) if imdb_id else ("name", r["name"], is_tv)
+            cards_by_key.setdefault(key, []).append(card)
+
+        self._set_status(self.t("fl_found", n=total) if total else self.t("fl_no_results"))
+
+        api_key = self.settings.get("tmdb_api_key", "")
+        for key, cards in cards_by_key.items():
+            kind, ident, is_tv = key
+
+            def fetch_one(k=kind, i=ident, tv=is_tv):
+                if k == "imdb":
+                    return tmdb.fetch_by_imdb(i, is_tv=tv, api_key=api_key, ui_lang=self.lang)
+                return tmdb.fetch_info(i, api_key=api_key, ui_lang=self.lang)
+
+            def on_meta(info, target_cards=cards, g=gen):
+                if self._closed or g != self._search_gen or not info:
+                    return
+                for c in target_cards:
+                    try:
+                        c.apply_meta(info)
+                    except RuntimeError:
+                        pass
+
+            self._run(fetch_one, done=on_meta)
+
+    def _update_tracked_btn(self):
+        n = len(self.settings.get("tracked_series") or [])
+        self.tracked_btn.setText(self.t("fl_tracked_btn", n=n))
+
+    def _track_series(self, result: dict, info: dict):
+        clean_title, _, _ = tmdb.parse_media_query(result.get("name", ""))
+        name = (info or {}).get("title") or clean_title or result.get("name", "")
+        imdb = (result.get("imdb") or "").strip()
+        tracked = self.settings.setdefault("tracked_series", [])
+        if any((imdb and trk.get("imdb") == imdb) or trk.get("name", "").lower() == name.lower() for trk in tracked):
+            self._set_status(self.t("fl_tracked_exists", name=name))
+            return
+        qual = self.qual_combo.currentData() or "1080p+"
+        if qual not in ("1080p+", "4k"):
+            qual = "1080p+"
+        tracked.append({
+            "name": name,
+            "imdb": imdb,
+            "quality": qual,
+            "auto_download": True,
+            "last_seen_ids": [result["id"]],
+        })
+        config.save_settings(self.settings)
+        self._update_tracked_btn()
+        self._set_status(self.t("fl_tracked_added", name=name))
+
+    def _open_tracked_manager(self):
+        def check_now(done_cb):
+            self._set_status(self.t("fl_searching"))
+            self._run(
+                filelist.check_tracked_series, self.settings,
+                done=lambda found: (
+                    done_cb(),
+                    self._set_status(
+                        self.t("notify_new_ep", name=found[0]["torrent"]["name"]) if found else self.t("fl_no_results")
+                    ),
+                ),
+                failed=lambda msg: (done_cb(), self._set_status(msg, error=True)),
+            )
+
+        _TrackedSeriesDialog(self.settings, self.lang, check_now, parent=self).exec()
+        self._update_tracked_btn()
+
+    def _show_details(self, r: dict, info: dict):
+        _TorrentDetailsDialog(
+            r, info, self.settings, self.lang, self._download_result, on_track=self._track_series, parent=self
+        ).exec()
+
+    def _double_clicked(self, item):
+        r = item.data(Qt.UserRole)
+        w = self.list_widget.itemWidget(item)
+        btn = w.dl_btn if isinstance(w, _TorrentCard) else None
+        if r:
+            self._download_result(r, btn)
+
+    def _download_result(self, r: dict, btn=None):
+        passkey = (self.settings.get("fl_passkey") or "").strip()
+        save_dir = filelist.resolve_save_dir(r.get("name", ""), r.get("category", ""), self.settings)
+        if btn:
+            btn.setEnabled(False)
+        self._set_status(self.t("status_downloading"))
+
+        def done(res):
+            _, target = res
+            if btn:
+                try:
+                    btn.setEnabled(True)
+                except RuntimeError:
+                    pass
+            self._set_status(self.t("status_torrent_opened", name=os.path.basename(target)))
+
+        def failed(msg):
+            if btn:
+                try:
+                    btn.setEnabled(True)
+                except RuntimeError:
+                    pass
+            self._set_status(msg, error=True)
+            QMessageBox.warning(self, self.t("fl_title"), msg)
+
+        self._run(filelist.download_torrent_by_id, r["id"], passkey, None, None, save_dir, self.settings, done=done, failed=failed)
