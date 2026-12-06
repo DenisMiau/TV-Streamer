@@ -153,6 +153,18 @@ def pixmap(name: str, color: str = "#e4e7ec", size: int = 18) -> QPixmap:
         p.drawLine(QPointF(12, 4), QPointF(12, 15))
         p.drawPolyline(QPolygonF([QPointF(7.5, 11), QPointF(12, 15.5), QPointF(16.5, 11)]))
         p.drawLine(QPointF(5, 19.5), QPointF(19, 19.5))
+    elif name == "bell":
+        path = QPainterPath()
+        path.moveTo(18, 16)
+        path.lineTo(18, 10)
+        path.cubicTo(18, 6.5, 15.3, 4, 12, 4)
+        path.cubicTo(8.7, 4, 6, 6.5, 6, 10)
+        path.lineTo(6, 16)
+        path.lineTo(4, 18)
+        path.lineTo(20, 18)
+        path.closeSubpath()
+        p.drawPath(path)
+        p.drawArc(QRectF(9.5, 18.5, 5, 3), 180 * 16, 180 * 16)
 
     p.end()
     pm.setDevicePixelRatio(scale)

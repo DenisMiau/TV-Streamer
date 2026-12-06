@@ -363,7 +363,7 @@ HTML_PAGE = """<!doctype html>
     <div class="list" id="flList"></div>
     <div class="row hidden" id="flPager" style="justify-content:center;margin-top:10px;">
       <button class="sm" id="btnFlPrev" onclick="goFlPage(flPage-1)">◀</button>
-      <span class="muted" id="flPageLbl"></span>
+      <select id="flPageSel" style="flex:0 0 auto;min-width:92px;padding:5px 10px;font-size:0.84rem;" onchange="goFlPage(+this.value)"></select>
       <button class="sm" id="btnFlNext" onclick="goFlPage(flPage+1)">▶</button>
     </div>
   </div>
@@ -373,26 +373,46 @@ HTML_PAGE = """<!doctype html>
   <div class="card" id="popCard">
     <h2 id="hdrPop">Popular Now</h2>
     <div class="row" style="margin-bottom:8px;">
-      <select id="popSource" onchange="popPage=1;loadPopular()">
-        <option value="trending">Trending</option>
+      <select id="popSource" onchange="popForYou=false;updatePopForYouBtn();popPage=1;loadPopular()">
+        <option value="trending">All platforms</option>
         <option value="netflix">Netflix</option>
         <option value="disney">Disney+</option>
         <option value="max">Max (HBO)</option>
         <option value="prime">Prime Video</option>
         <option value="apple">Apple TV+</option>
         <option value="skyshowtime">SkyShowtime</option>
-        <option value="foryou">✨ For You</option>
       </select>
+      <button class="sm" id="btnPopForYou" onclick="togglePopForYou()">For You</button>
       <select id="popType" style="flex:0 0 auto;" onchange="popPage=1;loadPopular()">
         <option value="movie">Movies</option>
         <option value="tv">Series</option>
       </select>
+      <select id="popGenre" style="flex:0 0 auto;" onchange="popPage=1;loadPopular()">
+        <option value="">All genres</option>
+        <option value="action">Action</option>
+        <option value="comedy">Comedy</option>
+        <option value="horror">Horror</option>
+        <option value="thriller">Thriller</option>
+        <option value="drama">Drama</option>
+        <option value="scifi">Sci-Fi</option>
+        <option value="animation">Animation</option>
+        <option value="romance">Romance</option>
+        <option value="adventure">Adventure</option>
+        <option value="crime">Crime</option>
+        <option value="fantasy">Fantasy</option>
+        <option value="family">Family</option>
+        <option value="documentary">Documentary</option>
+      </select>
+      <label class="muted" style="display:flex;align-items:center;gap:5px;cursor:pointer;">
+        <input type="checkbox" id="popOnlyFl" onchange="popPage=1;loadPopular()">
+        <span id="lblPopOnlyFl">Downloadable on FileList</span>
+      </label>
       <button class="primary sm" id="btnPopLoad" onclick="loadPopular()">Load</button>
     </div>
     <div class="list" id="popList"></div>
     <div class="row" id="popPager" style="justify-content:center;margin-top:10px;">
       <button class="sm" id="btnPopPrev" onclick="goPopPage(popPage-1)" disabled>◀</button>
-      <span class="muted" id="popPageLbl">1</span>
+      <select id="popPageSel" style="flex:0 0 auto;min-width:92px;padding:5px 10px;font-size:0.84rem;" onchange="goPopPage(+this.value)"></select>
       <button class="sm" id="btnPopNext" onclick="goPopPage(popPage+1)">▶</button>
     </div>
   </div>
@@ -445,11 +465,13 @@ const I18N = {
     tab_all: 'All', tab_movies: 'Movies', tab_series: 'Series', view_grid: 'Posters', view_list: 'List',
     series_back: '← Back', series_season: n => `Season ${n}`, open_torrent: '+ .torrent', torrent_opened: n => `Opened in torrent client: ${n}`,
     dl_url_btn: '+ URL', dl_url_prompt: 'Enter link (http://, https://, or magnet:):', dl_url_started: 'Downloading from URL…', dl_url_done: n => `Downloaded: ${n}`, dl_magnet_ok: 'Magnet link opened in torrent client',
-    fl_search_ph: 'Search FileList…', fl_search: 'Search', fl_popular: 'Popular', fl_latest: 'Latest', fl_searching: 'Searching FileList…', fl_none: 'No torrents found',
+    fl_search_ph: 'Search FileList…', fl_search: 'Search', fl_popular: 'Most Downloaded', fl_latest: 'Recently Added', fl_searching: 'Searching FileList…', fl_none: 'No torrents found',
     fl_cat_video: 'Movies & Series', fl_cat_mhd: 'Movies HD', fl_cat_m4k: 'Movies 4K', fl_cat_shd: 'Series HD', fl_cat_s4k: 'Series 4K', fl_cat_all: 'All',
     fl_details_tip: 'View details', fl_open_comments: 'Comments on FileList ↗', fl_dl_btn: 'Download', fl_genres: 'Genres', fl_cast: 'Cast', fl_director: 'Director', fl_no_ov: 'No description available.',
     fl_reviews_hdr: 'Viewer Reviews (TMDB)', fl_reviews_loading: 'Loading reviews…', fl_reviews_none: 'No reviews available.',
-    pop_hdr: 'Popular Now', pop_trending: 'Trending', pop_foryou: 'For You', pop_movies: 'Movies', pop_series: 'Series', pop_load: 'Load', pop_loading: 'Loading popular titles…', pop_empty: 'No titles found', pop_find_fl: 'FileList',
+    pop_hdr: 'Popular Now', pop_trending: 'All platforms', pop_foryou: 'For You', pop_movies: 'Movies', pop_series: 'Series', pop_only_fl: 'Downloadable on FileList',
+    pop_genres: ['All genres','Action','Comedy','Horror','Thriller','Drama','Sci-Fi','Animation','Romance','Adventure','Crime','Fantasy','Family','Documentary'],
+    pop_load: 'Load', pop_loading: 'Loading popular titles…', pop_empty: 'No titles found', pop_find_fl: 'FileList',
     rel_streaming: 'Streaming', rel_cinema: 'In Cinemas', rel_upcoming: 'Not released',
     fl_qual_all: 'Quality: All', fl_qual_1080: '1080p / 4K', fl_qual_4k: '4K only', fl_qual_no720: 'Hide 720p', fl_only_fl: 'FreeLeech only', fl_rec: 'RECOMMENDED',
     del_confirm: n => `Move "${n}" to Recycle Bin?`, del_done: 'Moved to Recycle Bin',
@@ -470,7 +492,7 @@ const I18N = {
     nothing_playing: 'Nu rulează nimic', toggle: 'Redare / Pauză', stop: 'Oprește', mute: 'Mut', screen_off: 'Stinge ecran PC',
     vol: 'Vol', sub_sync: 'Sincr. sub:', reset: 'Reset', apply: 'Aplică', sync_applied: o => `Sincronizare subtitrare: ${o >= 0 ? '+' : ''}${o.toFixed(1)}s`,
     sleep: 'Oprire:', sleep_off: 'Oprit', sleep_end: 'Sfârșitul filmului',
-    act_stop: 'Doar oprește TV', act_sleep: 'Oprește TV + Sleep PC', act_shutdown: 'Oprește TV + Oprește PC',
+    act_stop: 'Doar oprește TV', act_sleep: 'Oprește TV + Veghe PC', act_shutdown: 'Oprește TV + Oprește PC',
     selected_video: 'Video selectat', audio: 'Audio:', subtitles: 'Subtitrări:',
     translate_sub: 'Traduce sub', translating: 'Se traduce subtitrarea…', translated_ok: 'Subtitrare tradusă și selectată',
     search_os: 'OpenSubtitles', searching_os: 'Se caută pe OpenSubtitles…', no_os: 'Nu s-au găsit subtitrări', downloading_os: 'Se descarcă subtitrarea…', downloaded_os: 'Subtitrare descărcată și selectată',
@@ -481,15 +503,17 @@ const I18N = {
     tab_all: 'Toate', tab_movies: 'Filme', tab_series: 'Seriale', view_grid: 'Postere', view_list: 'Listă',
     series_back: '← Înapoi', series_season: n => `Sezonul ${n}`, open_torrent: '+ .torrent', torrent_opened: n => `Deschis în clientul de torrent: ${n}`,
     dl_url_btn: '+ Link', dl_url_prompt: 'Introdu link-ul (http://, https:// sau magnet:):', dl_url_started: 'Se descarcă de pe link…', dl_url_done: n => `Descărcat: ${n}`, dl_magnet_ok: 'Link-ul magnet a fost deschis în clientul de torrent',
-    fl_search_ph: 'Caută pe FileList…', fl_search: 'Caută', fl_popular: 'Populare', fl_latest: 'Noutăți', fl_searching: 'Se caută pe FileList…', fl_none: 'Nu s-au găsit torrente',
+    fl_search_ph: 'Caută pe FileList…', fl_search: 'Caută', fl_popular: 'Cele mai descărcate', fl_latest: 'Nou adăugate', fl_searching: 'Se caută pe FileList…', fl_none: 'Nu s-au găsit torrente',
     fl_cat_video: 'Filme & Seriale', fl_cat_mhd: 'Filme HD', fl_cat_m4k: 'Filme 4K', fl_cat_shd: 'Seriale HD', fl_cat_s4k: 'Seriale 4K', fl_cat_all: 'Toate',
     fl_details_tip: 'Vezi detalii', fl_open_comments: 'Comentarii pe FileList ↗', fl_dl_btn: 'Descarcă', fl_genres: 'Genuri', fl_cast: 'Actori', fl_director: 'Regizor', fl_no_ov: 'Nicio descriere disponibilă.',
     fl_reviews_hdr: 'Recenzii spectatori (TMDB)', fl_reviews_loading: 'Se încarcă recenziile…', fl_reviews_none: 'Nu există recenzii disponibile.',
-    pop_hdr: 'Populare acum', pop_trending: 'În tendințe', pop_foryou: 'Pentru tine', pop_movies: 'Filme', pop_series: 'Seriale', pop_load: 'Încarcă', pop_loading: 'Se încarcă titlurile populare…', pop_empty: 'Nu s-au găsit titluri', pop_find_fl: 'FileList',
+    pop_hdr: 'Populare acum', pop_trending: 'Toate platformele', pop_foryou: 'Pentru tine', pop_movies: 'Filme', pop_series: 'Seriale', pop_only_fl: 'Doar pe FileList',
+    pop_genres: ['Toate genurile','Acțiune','Comedie','Horror','Thriller','Dramă','SF','Animație','Romantic','Aventură','Crimă','Fantezie','Familie','Documentar'],
+    pop_load: 'Încarcă', pop_loading: 'Se încarcă titlurile populare…', pop_empty: 'Nu s-au găsit titluri', pop_find_fl: 'FileList',
     rel_streaming: 'Streaming', rel_cinema: 'În cinema', rel_upcoming: 'Nu a apărut',
     fl_qual_all: 'Calitate: Toate', fl_qual_1080: 'Doar 1080p / 4K', fl_qual_4k: 'Doar 4K', fl_qual_no720: 'Ascunde 720p', fl_only_fl: 'Doar FreeLeech', fl_rec: 'RECOMANDAT',
     del_confirm: n => `Muți „${n}” în Recycle Bin?`, del_done: 'Mutat în Recycle Bin',
-    nav_home: 'Bibliotecă', nav_search: 'FileList', nav_popular: 'Populare', player_adv: '▸ Opțiuni (Sincr. sub, Sleep timer)',
+    nav_home: 'Bibliotecă', nav_search: 'FileList', nav_popular: 'Populare', player_adv: '▸ Opțiuni (Sincr. sub, Oprire automată)',
     sub_ext_prefix: 'Externă: ', sub_emb_prefix: 'Încorporată: ', sub_tr_prefix: 'Tradusă ',
     search_ph: 'Caută în bibliotecă…', play: 'Redă', add_q_short: '+C', no_videos: 'Niciun fișier video',
     downloads: 'Descărcări', turtle_on: 'Limită viteză: PORNITĂ', turtle_off: 'Limită viteză: OPRITĂ', no_dl: 'Nicio descărcare activă', pause: 'Pauză', start: 'Reia',
@@ -502,7 +526,7 @@ const I18N = {
   }
 };
 let lang = localStorage.getItem('tvs_lang') || 'en';
-let kindFilter = 'all', viewMode = localStorage.getItem('tvs_view') || 'grid', activeSeriesKey = null, activeSeason = null, subOffset = 0.0;
+let kindFilter = 'all', viewMode = localStorage.getItem('tvs_view') || 'grid', activeSeriesKey = null, activeSeason = null, popForYou = false, subOffset = 0.0;
 let library = [], continueWatching = [], pickedId = null, pickedTracks = null, lastStatus = null, lastSys = null, lastTvs = [], lastDl = null, flResults = [], flMetaCache = {}, flPage = 1, popPage = 1, osResults = [], dlItems = [], popItems = [];
 const $ = id => document.getElementById(id);
 const T = k => (I18N[lang] || I18N.en)[k];
@@ -555,13 +579,15 @@ function applyLang(){
   $('flCat').options[5].textContent = T('fl_cat_all');
   $('hdrPop').textContent = T('pop_hdr');
   $('popSource').options[0].textContent = T('pop_trending');
-  $('popSource').options[7].textContent = T('pop_foryou');
+  $('btnPopForYou').textContent = T('pop_foryou');
   $('flQual').options[0].textContent = T('fl_qual_all');
   $('flQual').options[1].textContent = T('fl_qual_1080');
   $('flQual').options[2].textContent = T('fl_qual_4k');
   $('lblOnlyFl').textContent = T('fl_only_fl');
   $('popType').options[0].textContent = T('pop_movies');
   $('popType').options[1].textContent = T('pop_series');
+  (T('pop_genres') || []).forEach((g, idx) => { if($('popGenre').options[idx]) $('popGenre').options[idx].textContent = g; });
+  $('lblPopOnlyFl').textContent = T('pop_only_fl');
   $('btnPopLoad').textContent = T('pop_load');
   $('navHome').textContent = T('nav_home');
   $('navSearch').textContent = T('nav_search');
@@ -1004,7 +1030,8 @@ function renderFlPage(){
   $('flPager').classList.toggle('hidden', totalPages <= 1);
   $('btnFlPrev').disabled = flPage <= 1;
   $('btnFlNext').disabled = flPage >= totalPages;
-  $('flPageLbl').textContent = `${flPage} / ${totalPages}`;
+  const flSel = $('flPageSel');
+  flSel.innerHTML = Array.from({length: totalPages}, (_, k) => `<option value="${k+1}" ${k+1===flPage?'selected':''}>${k+1} / ${totalPages}</option>`).join('');
   $('flList').innerHTML = slice.map((r, j) => {
     const origIdx = flResults.indexOf(r);
     const i = start + j;
@@ -1122,20 +1149,35 @@ function goPopPage(p){
   loadPopular();
   $('popList').scrollTop = 0;
 }
+function updatePopForYouBtn(){
+  $('btnPopForYou').classList.toggle('active', popForYou);
+}
+function togglePopForYou(){
+  popForYou = !popForYou;
+  updatePopForYouBtn();
+  popPage = 1;
+  loadPopular();
+}
 async function loadPopular(){
-  const src = $('popSource').value || 'trending';
+  const src = popForYou ? 'foryou' : ($('popSource').value || 'trending');
   const typ = $('popType').value || 'movie';
   const isForYou = src === 'foryou';
   $('popType').classList.toggle('hidden', isForYou);
   $('popPager').classList.toggle('hidden', isForYou);
   $('btnPopLoad').disabled = true;
   $('btnPopPrev').disabled = popPage <= 1;
-  $('popPageLbl').textContent = String(popPage);
+  const popSel = $('popPageSel');
+  if(!popSel.options.length){
+    popSel.innerHTML = Array.from({length: 20}, (_, k) => `<option value="${k+1}">${k+1} / 20</option>`).join('');
+  }
+  popSel.value = String(popPage);
   $('popList').innerHTML = `<div class="muted">${T('pop_loading')}</div>`;
+  const genre = $('popGenre').value || '';
+  const onlyFl = $('popOnlyFl').checked ? '1' : '0';
   try {
-    const d = await api('/api/popular?source=' + encodeURIComponent(src) + '&type=' + encodeURIComponent(typ) + '&page=' + popPage);
+    const d = await api('/api/popular?source=' + encodeURIComponent(src) + '&type=' + encodeURIComponent(typ) + '&genre=' + encodeURIComponent(genre) + '&only_fl=' + onlyFl + '&page=' + popPage);
     popItems = d.items || [];
-    $('btnPopNext').disabled = isForYou || popItems.length < 15 || popPage >= 20;
+    $('btnPopNext').disabled = isForYou || (popItems.length < 15 && onlyFl !== '1') || popPage >= 20;
     if(!popItems.length){ $('popList').innerHTML = `<div class="muted">${T('pop_empty')}</div>`; return; }
     $('popList').innerHTML = popItems.map((it, idx) => {
       const meta = [it.year, it.rating ? '★ ' + it.rating : ''].filter(Boolean).join(' • ');
@@ -1727,6 +1769,8 @@ class WebRemoteServer:
                     elif parsed.path == "/api/popular":
                         source = (qs.get("source") or ["trending"])[0]
                         mtype = (qs.get("type") or ["movie"])[0]
+                        genre = (qs.get("genre") or [""])[0]
+                        only_fl = (qs.get("only_fl") or ["0"])[0] == "1"
                         page = int((qs.get("page") or ["1"])[0])
                         settings = srv._settings_getter()
                         if source == "foryou":
@@ -1734,19 +1778,42 @@ class WebRemoteServer:
                             items = tmdb.fetch_recommendations(
                                 hist, settings.get("tmdb_api_key", ""), settings.get("ui_language", "en")
                             )
+                            if genre:
+                                items = [
+                                    it for it in items
+                                    if (tmdb.genre_id_for(genre, it.get("media_type", "movie")) in (it.get("genre_ids") or []))
+                                ]
                         else:
                             items = tmdb.fetch_popular(
-                                source, mtype, settings.get("tmdb_api_key", ""), settings.get("ui_language", "en"), page=page
+                                source, mtype, settings.get("tmdb_api_key", ""), settings.get("ui_language", "en"),
+                                page=page, genre=genre,
                             )
                         from concurrent.futures import ThreadPoolExecutor
                         api_key = settings.get("tmdb_api_key", "")
+                        fl_ready = only_fl and filelist.is_configured(settings)
+
                         def _rel_one(it):
                             tid_val = it.get("tmdb_id") or (int(it["key"].split("_", 1)[1]) if "_" in it["key"] and it["key"].split("_", 1)[1].isdigit() else 0)
                             rdate = it.get("release_date") or ""
-                            return tmdb.fetch_release_status(tid_val, it.get("media_type", mtype), api_key, rdate, source=source)
+                            rel = tmdb.fetch_release_status(tid_val, it.get("media_type", mtype), api_key, rdate, source=source)
+                            if only_fl:
+                                if rel.get("status") in ("upcoming", "cinema"):
+                                    return None
+                                if fl_ready:
+                                    imdb = (it.get("imdb_id") or "").strip()
+                                    if not imdb and tid_val and api_key:
+                                        imdb = tmdb.fetch_imdb_id(tid_val, it.get("media_type", mtype), api_key)
+                                    q_title = it.get("search_title") or it.get("title") or ""
+                                    if not filelist.is_available_on_filelist(q_title, imdb, it.get("media_type", mtype), settings):
+                                        return None
+                            return rel
 
-                        with ThreadPoolExecutor(max_workers=6) as ex:
+                        with ThreadPoolExecutor(max_workers=4 if only_fl else 6) as ex:
                             rel_infos = list(ex.map(_rel_one, items))
+
+                        filtered_pairs = [(it, ri) for it, ri in zip(items, rel_infos) if ri is not None]
+                        items = [p[0] for p in filtered_pairs]
+                        rel_infos = [p[1] for p in filtered_pairs]
 
                         out = []
                         with srv._lock:

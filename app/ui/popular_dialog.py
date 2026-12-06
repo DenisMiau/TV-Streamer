@@ -1,15 +1,16 @@
 """Popular Now dialog: browse Trending, Netflix, Disney+, Max (HBO), Prime Video, Apple TV+, SkyShowtime."""
+from concurrent.futures import ThreadPoolExecutor
 import os
 import webbrowser
 
 from PySide6.QtCore import QObject, QRunnable, QSize, Qt, QThreadPool, QTimer, Signal
 from PySide6.QtGui import QFont, QPixmap
 from PySide6.QtWidgets import (
-    QComboBox, QDialog, QFrame, QHBoxLayout, QLabel, QListWidget, QListWidgetItem,
+    QCheckBox, QComboBox, QDialog, QFrame, QHBoxLayout, QLabel, QListWidget, QListWidgetItem,
     QPushButton, QVBoxLayout,
 )
 
-from .. import config, i18n, themes, tmdb
+from .. import config, filelist, i18n, themes, tmdb
 
 
 class _Sig(QObject):
@@ -177,15 +178,33 @@ class PopularDialog(QDialog):
         for key, (label, _) in tmdb.STREAMING_PROVIDERS.items():
             disp = t("popular_trending") if key == "trending" else label
             self.source_combo.addItem(disp, key)
-        self.source_combo.addItem(t("popular_foryou"), "foryou")
-        self.source_combo.currentIndexChanged.connect(self._reset_and_load)
+        self.source_combo.currentIndexChanged.connect(self._on_source_changed)
         bar.addWidget(self.source_combo)
+
+        self.foryou_btn = QPushButton(t("popular_foryou"))
+        self.foryou_btn.setObjectName("filterPill")
+        self.foryou_btn.setCheckable(True)
+        self.foryou_btn.setProperty("active", False)
+        self.foryou_btn.setCursor(Qt.PointingHandCursor)
+        self.foryou_btn.toggled.connect(self._on_foryou_toggled)
+        bar.addWidget(self.foryou_btn)
 
         self.type_combo = QComboBox()
         self.type_combo.addItem(t("popular_movies"), "movie")
         self.type_combo.addItem(t("popular_series"), "tv")
         self.type_combo.currentIndexChanged.connect(self._reset_and_load)
         bar.addWidget(self.type_combo)
+
+        self.genre_combo = QComboBox()
+        for gkey, _, _ in tmdb.POPULAR_GENRES:
+            lbl = t("genre_all") if not gkey else t(f"genre_{gkey}")
+            self.genre_combo.addItem(lbl, gkey)
+        self.genre_combo.currentIndexChanged.connect(self._reset_and_load)
+        bar.addWidget(self.genre_combo)
+
+        self.only_fl_check = QCheckBox(t("popular_only_fl"))
+        self.only_fl_check.toggled.connect(self._reset_and_load)
+        bar.addWidget(self.only_fl_check)
 
         self.refresh_btn = QPushButton(t("refresh"))
         self.refresh_btn.clicked.connect(self._load)
@@ -212,13 +231,16 @@ class PopularDialog(QDialog):
         self.prev_btn.setFixedWidth(40)
         self.prev_btn.setEnabled(False)
         self.prev_btn.clicked.connect(lambda: self._go_page(self._page - 1))
-        self.page_lbl = QLabel(t("page_num", p=1))
-        self.page_lbl.setStyleSheet("color: #c2c9d4; font-weight: 600; padding: 0 6px;")
+        self.page_combo = QComboBox()
+        self.page_combo.setMinimumWidth(110)
+        for pn in range(1, 21):
+            self.page_combo.addItem(t("page_num", p=pn), pn)
+        self.page_combo.currentIndexChanged.connect(self._on_page_picked)
         self.next_btn = QPushButton("▶")
         self.next_btn.setFixedWidth(40)
         self.next_btn.clicked.connect(lambda: self._go_page(self._page + 1))
         bottom.addWidget(self.prev_btn)
-        bottom.addWidget(self.page_lbl)
+        bottom.addWidget(self.page_combo)
         bottom.addWidget(self.next_btn)
         bottom.addSpacing(12)
         close_btn = QPushButton(t("close"))
@@ -254,9 +276,30 @@ class PopularDialog(QDialog):
         self.status_lbl.setText(text)
         self.status_lbl.setStyleSheet("color: #ff6b6b;" if error else "color: #9aa4b2;")
 
+    def _on_source_changed(self):
+        if self.foryou_btn.isChecked():
+            self.foryou_btn.blockSignals(True)
+            self.foryou_btn.setChecked(False)
+            self.foryou_btn.setProperty("active", False)
+            self.foryou_btn.style().unpolish(self.foryou_btn)
+            self.foryou_btn.style().polish(self.foryou_btn)
+            self.foryou_btn.blockSignals(False)
+        self._reset_and_load()
+
+    def _on_foryou_toggled(self, checked: bool):
+        self.foryou_btn.setProperty("active", bool(checked))
+        self.foryou_btn.style().unpolish(self.foryou_btn)
+        self.foryou_btn.style().polish(self.foryou_btn)
+        self._reset_and_load()
+
     def _reset_and_load(self):
         self._page = 1
         self._load()
+
+    def _on_page_picked(self):
+        p = self.page_combo.currentData()
+        if p:
+            self._go_page(int(p))
 
     def _go_page(self, p: int):
         p = max(1, min(p, 20))
@@ -266,9 +309,11 @@ class PopularDialog(QDialog):
         self._load()
 
     def _load(self):
-        source = self.source_combo.currentData() or "trending"
+        is_foryou = self.foryou_btn.isChecked()
+        source = "foryou" if is_foryou else (self.source_combo.currentData() or "trending")
         mtype = self.type_combo.currentData() or "movie"
-        is_foryou = source == "foryou"
+        genre = self.genre_combo.currentData() or ""
+        only_fl = self.only_fl_check.isChecked()
         self.type_combo.setEnabled(not is_foryou)
         api_key = (self.settings.get("tmdb_api_key") or "").strip()
         self._gen += 1
@@ -276,14 +321,17 @@ class PopularDialog(QDialog):
         page = self._page
         self.refresh_btn.setEnabled(False)
         self.prev_btn.setEnabled(not is_foryou and page > 1)
-        self.page_lbl.setText("" if is_foryou else self.t("page_num", p=page))
+        self.page_combo.setVisible(not is_foryou)
+        self.page_combo.blockSignals(True)
+        self.page_combo.setCurrentIndex(max(0, page - 1))
+        self.page_combo.blockSignals(False)
         self._set_status(self.t("popular_loading"))
 
         def done(items):
             if gen != self._gen:
                 return
             self.refresh_btn.setEnabled(True)
-            self.next_btn.setEnabled(not is_foryou and len(items) >= 15 and page < 20)
+            self.next_btn.setEnabled(not is_foryou and (len(items) >= 15 or only_fl) and page < 20)
             self.list_widget.clear()
             self.list_widget.scrollToTop()
             for it in items:
@@ -314,23 +362,26 @@ class PopularDialog(QDialog):
 
                     self._run(dl_poster, done=on_p)
 
-                def get_rel(item=it, src=source, key=api_key):
-                    return tmdb.fetch_release_status(
-                        item.get("tmdb_id"),
-                        item.get("media_type", mtype),
-                        key,
-                        item.get("release_date") or "",
-                        source=src,
-                    )
+                if it.get("_rel"):
+                    card.set_release_status(it["_rel"], self.t)
+                else:
+                    def get_rel(item=it, src=source, key=api_key):
+                        return tmdb.fetch_release_status(
+                            item.get("tmdb_id"),
+                            item.get("media_type", mtype),
+                            key,
+                            item.get("release_date") or "",
+                            source=src,
+                        )
 
-                def on_rel(rinfo, c=card, g=gen):
-                    if not self._closed and g == self._gen and rinfo:
-                        try:
-                            c.set_release_status(rinfo, self.t)
-                        except RuntimeError:
-                            pass
+                    def on_rel(rinfo, c=card, g=gen):
+                        if not self._closed and g == self._gen and rinfo:
+                            try:
+                                c.set_release_status(rinfo, self.t)
+                            except RuntimeError:
+                                pass
 
-                self._run(get_rel, done=on_rel)
+                    self._run(get_rel, done=on_rel)
 
             empty_key = "popular_foryou_empty" if is_foryou else "popular_empty"
             self._set_status(self.t("popular_count", n=len(items)) if items else self.t(empty_key))
@@ -341,11 +392,51 @@ class PopularDialog(QDialog):
             self.refresh_btn.setEnabled(True)
             self._set_status(msg, error=True)
 
-        if is_foryou:
-            history = list(self.settings.get("recent") or []) + list(reversed(self.settings.get("watched") or []))
-            self._run(tmdb.fetch_recommendations, history, api_key, self.lang, done=done, failed=failed)
-        else:
-            self._run(tmdb.fetch_popular, source, mtype, api_key, self.lang, "RO", page, done=done, failed=failed)
+        settings_snap = dict(self.settings)
+
+        def fetch_work():
+            if is_foryou:
+                history = list(settings_snap.get("recent") or []) + list(reversed(settings_snap.get("watched") or []))
+                items = tmdb.fetch_recommendations(history, api_key, self.lang)
+                if genre:
+                    filtered_g = []
+                    for it in items:
+                        gid = tmdb.genre_id_for(genre, it.get("media_type", "movie"))
+                        if gid is None or gid in (it.get("genre_ids") or []):
+                            filtered_g.append(it)
+                    items = filtered_g
+            else:
+                items = tmdb.fetch_popular(source, mtype, api_key, self.lang, "RO", page, genre=genre)
+
+            if only_fl and items:
+                fl_ready = filelist.is_configured(settings_snap)
+
+                def _check_one(it):
+                    rel = tmdb.fetch_release_status(
+                        it.get("tmdb_id"), it.get("media_type", mtype),
+                        api_key, it.get("release_date") or "", source=source,
+                    )
+                    it = dict(it)
+                    it["_rel"] = rel
+                    if rel.get("status") in ("upcoming", "cinema"):
+                        return None
+                    if fl_ready:
+                        imdb = (it.get("imdb_id") or "").strip()
+                        if not imdb and it.get("tmdb_id") and api_key:
+                            imdb = tmdb.fetch_imdb_id(it["tmdb_id"], it.get("media_type", mtype), api_key)
+                            if imdb:
+                                it["imdb_id"] = imdb
+                        q_title = it.get("search_title") or it.get("title") or ""
+                        if not filelist.is_available_on_filelist(q_title, imdb, it.get("media_type", mtype), settings_snap):
+                            return None
+                    return it
+
+                with ThreadPoolExecutor(max_workers=4) as ex:
+                    checked = list(ex.map(_check_one, items))
+                items = [x for x in checked if x is not None]
+            return items
+
+        self._run(fetch_work, done=done, failed=failed)
 
     def _open_trailer(self, item: dict):
         api_key = (self.settings.get("tmdb_api_key") or "").strip()

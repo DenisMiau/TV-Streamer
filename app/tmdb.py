@@ -347,7 +347,7 @@ def fetch_reviews_by_imdb(imdb_id: str, api_key: str, is_tv: bool = False, limit
 
 # Official TMDB watch provider IDs (watch_region=RO)
 STREAMING_PROVIDERS = {
-    "trending": ("Trending", None),
+    "trending": ("All", None),
     "netflix": ("Netflix", "8"),
     "disney": ("Disney+", "337"),
     "max": ("Max (HBO)", "1899"),
@@ -355,6 +355,32 @@ STREAMING_PROVIDERS = {
     "apple": ("Apple TV+", "350"),
     "skyshowtime": ("SkyShowtime", "1773"),
 }
+
+# Popular genre filters: key -> (tmdb_movie_genre_id, tmdb_tv_genre_id)
+POPULAR_GENRES = (
+    ("", None, None),
+    ("action", 28, 10759),
+    ("comedy", 35, 35),
+    ("horror", 27, 9648),
+    ("thriller", 53, 80),
+    ("drama", 18, 18),
+    ("scifi", 878, 10765),
+    ("animation", 16, 16),
+    ("romance", 10749, 10749),
+    ("adventure", 12, 10759),
+    ("crime", 80, 80),
+    ("fantasy", 14, 10765),
+    ("family", 10751, 10751),
+    ("documentary", 99, 99),
+)
+_GENRE_MAP = {k: (mid, tid) for k, mid, tid in POPULAR_GENRES}
+
+
+def genre_id_for(genre_key: str, media_type: str = "movie"):
+    pair = _GENRE_MAP.get((genre_key or "").lower())
+    if not pair:
+        return None
+    return pair[1] if media_type == "tv" else pair[0]
 
 
 def cached_tmdb_poster_path(poster_key: str) -> str:
@@ -546,17 +572,22 @@ def fetch_release_status(tmdb_id, media_type: str = "movie", api_key: str = "", 
     return {"status": "", "date": rel}
 
 
-def fetch_popular(source: str = "trending", media_type: str = "movie", api_key: str = "", ui_lang: str = "en", region: str = "RO", page: int = 1):
-    """Fetch popular/trending movies or TV series from TMDB (by platform) with free Cinemeta fallback."""
+def fetch_popular(source: str = "trending", media_type: str = "movie", api_key: str = "", ui_lang: str = "en", region: str = "RO", page: int = 1, genre: str = ""):
+    """Fetch popular movies or TV series from TMDB (by platform & genre) with free Cinemeta fallback."""
     source = (source or "trending").lower()
     if source not in STREAMING_PROVIDERS:
         source = "trending"
     media_type = "tv" if media_type == "tv" else "movie"
+    genre = (genre or "").lower()
+    if genre not in _GENRE_MAP:
+        genre = ""
+    gid = genre_id_for(genre, media_type)
     page = max(1, min(int(page or 1), 20))
     api_key = (api_key or "").strip()
     lang_param = "ro-RO" if ui_lang == "ro" else "en-US"
     os.makedirs(TMDB_CACHE, exist_ok=True)
-    cache_file = os.path.join(TMDB_CACHE, f"popular_{source}_{media_type}_{lang_param}_{region}_p{page}.json")
+    g_tag = f"_g{genre}" if genre else ""
+    cache_file = os.path.join(TMDB_CACHE, f"popular_{source}_{media_type}{g_tag}_{lang_param}_{region}_p{page}.json")
 
     if os.path.isfile(cache_file):
         try:
@@ -571,16 +602,19 @@ def fetch_popular(source: str = "trending", media_type: str = "movie", api_key: 
     items = []
     if api_key:
         provider_id = STREAMING_PROVIDERS[source][1]
-        if provider_id is None:
+        if provider_id is None and gid is None:
             url = f"https://api.themoviedb.org/3/trending/{media_type}/week?language={lang_param}&page={page}"
         else:
             params = {
                 "language": lang_param,
                 "sort_by": "popularity.desc",
-                "watch_region": region,
-                "with_watch_providers": provider_id,
                 "page": page,
             }
+            if provider_id is not None:
+                params["watch_region"] = region
+                params["with_watch_providers"] = provider_id
+            if gid is not None:
+                params["with_genres"] = str(gid)
             url = f"https://api.themoviedb.org/3/discover/{media_type}?{urllib.parse.urlencode(params)}"
         data = _request_json(url, api_key)
         for r in (data.get("results") or [])[:24]:
@@ -604,6 +638,7 @@ def fetch_popular(source: str = "trending", media_type: str = "movie", api_key: 
                 "overview": (r.get("overview") or "").strip(),
                 "poster_url": f"https://image.tmdb.org/t/p/w342{p_rel}" if p_rel else "",
                 "media_type": media_type,
+                "genre_ids": list(r.get("genre_ids") or []),
             })
     else:
         if source != "trending":
@@ -714,6 +749,7 @@ def fetch_recommendations(history_paths, api_key: str = "", ui_lang: str = "en",
                     "overview": (r.get("overview") or "").strip(),
                     "poster_url": f"https://image.tmdb.org/t/p/w342{p_rel}" if p_rel else "",
                     "media_type": ep,
+                    "genre_ids": list(r.get("genre_ids") or []),
                     "_score": rating + min(float(r.get("popularity") or 0) / 50.0, 4.0),
                 }
         except Exception:  # noqa: BLE001

@@ -629,14 +629,16 @@ class FileListDialog(QDialog):
         self.prev_btn.setFixedWidth(40)
         self.prev_btn.setEnabled(False)
         self.prev_btn.clicked.connect(lambda: self._go_page(self._page - 1))
-        self.page_lbl = QLabel("")
-        self.page_lbl.setStyleSheet("color: #c2c9d4; font-weight: 600; padding: 0 6px;")
+        self.page_combo = QComboBox()
+        self.page_combo.setMinimumWidth(115)
+        self.page_combo.setVisible(False)
+        self.page_combo.currentIndexChanged.connect(self._on_page_picked)
         self.next_btn = QPushButton("▶")
         self.next_btn.setFixedWidth(40)
         self.next_btn.setEnabled(False)
         self.next_btn.clicked.connect(lambda: self._go_page(self._page + 1))
         bottom.addWidget(self.prev_btn)
-        bottom.addWidget(self.page_lbl)
+        bottom.addWidget(self.page_combo)
         bottom.addWidget(self.next_btn)
         bottom.addSpacing(12)
         close_btn = QPushButton(t("close"))
@@ -718,6 +720,11 @@ class FileListDialog(QDialog):
         fl_only = self.fl_only_check.isChecked()
         return filelist.filter_results(self._all_results, quality=qual, freeleech_only=fl_only)
 
+    def _on_page_picked(self):
+        p = self.page_combo.currentData()
+        if p:
+            self._go_page(int(p))
+
     def _go_page(self, p: int):
         filtered = self._filtered_results()
         total_pages = max(1, (len(filtered) + self._page_size - 1) // self._page_size)
@@ -740,7 +747,13 @@ class FileListDialog(QDialog):
 
         self.prev_btn.setEnabled(self._page > 1)
         self.next_btn.setEnabled(self._page < total_pages)
-        self.page_lbl.setText(self.t("page_of", p=self._page, total=total_pages) if total else "")
+        self.page_combo.setVisible(bool(total))
+        self.page_combo.blockSignals(True)
+        self.page_combo.clear()
+        for pn in range(1, total_pages + 1):
+            self.page_combo.addItem(self.t("page_of", p=pn, total=total_pages), pn)
+        self.page_combo.setCurrentIndex(max(0, self._page - 1))
+        self.page_combo.blockSignals(False)
 
         self.list_widget.clear()
         self.list_widget.scrollToTop()

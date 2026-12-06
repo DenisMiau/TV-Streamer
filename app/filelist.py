@@ -238,6 +238,62 @@ def pick_recommended_id(results: list):
     return best_id
 
 
+_AVAIL_LOCK = __import__("threading").Lock()
+
+
+def is_available_on_filelist(title: str, imdb_id: str, media_type: str, settings: dict) -> bool:
+    """Return True if a 1080p/4K torrent exists on FileList (cached 12h on disk to respect rate limits)."""
+    user = (settings.get("fl_user") or "").strip()
+    passkey = (settings.get("fl_passkey") or "").strip()
+    if not user or not passkey:
+        return False
+    query = (imdb_id or title or "").strip()
+    if not query:
+        return False
+    cache_key = f"{media_type}|{query.lower()}"
+    cache_file = os.path.join(config.CACHE_DIR, "fl_avail_cache.json")
+    now = __import__("time").time()
+
+    with _AVAIL_LOCK:
+        cache = {}
+        if os.path.isfile(cache_file):
+            try:
+                with open(cache_file, encoding="utf-8") as f:
+                    cache = json.load(f)
+            except (OSError, ValueError):
+                cache = {}
+        hit = cache.get(cache_key)
+        if isinstance(hit, dict) and now - float(hit.get("ts") or 0) < 12 * 3600:
+            return bool(hit.get("ok"))
+
+    cat = "video"
+    try:
+        res = search(query, user, passkey, category=cat, limit=5)
+        ok = bool(res)
+    except Exception:  # noqa: BLE001
+        return True  # fail-open on transient network/rate-limit error
+
+    with _AVAIL_LOCK:
+        try:
+            os.makedirs(config.CACHE_DIR, exist_ok=True)
+            if os.path.isfile(cache_file):
+                with open(cache_file, encoding="utf-8") as f:
+                    cache = json.load(f)
+            cache[cache_key] = {"ok": ok, "ts": now}
+            # Keep cache compact (max 1000 entries)
+            if len(cache) > 1000:
+                oldest = sorted(cache.items(), key=lambda kv: float((kv[1] or {}).get("ts") or 0))[:200]
+                for k, _ in oldest:
+                    cache.pop(k, None)
+            tmp = f"{cache_file}.{os.getpid()}.tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(cache, f)
+            os.replace(tmp, cache_file)
+        except OSError:
+            pass
+    return ok
+
+
 def check_tracked_series(settings: dict) -> list:
     """Check all tracked series on FileList for new episodes. Optionally auto-downloads them."""
     tracked = settings.get("tracked_series") or []

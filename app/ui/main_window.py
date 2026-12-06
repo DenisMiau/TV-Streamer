@@ -23,7 +23,7 @@ from ..languages import language_name, matches_language
 from ..media_server import VIDEO_EXTENSIONS, MediaServer
 from ..web_server import WebRemoteServer
 from . import icons
-from .filelist_dialog import FileListDialog
+from .filelist_dialog import FileListDialog, _TrackedSeriesDialog as TrackedSeriesDialog
 from .library_views import BackdropBanner, HistoryView, PosterGridView, _round_pixmap
 from .popular_dialog import PopularDialog
 from .settings_dialog import QRDialog, SettingsDialog
@@ -299,7 +299,7 @@ class MainWindow(QMainWindow):
         # --- Left Navigation Sidebar (clean Plex/Infuse rail)
         sidebar = QFrame()
         sidebar.setObjectName("sidebar")
-        sidebar.setFixedWidth(208)
+        sidebar.setFixedWidth(226)
         sb = QVBoxLayout(sidebar)
         sb.setContentsMargins(12, 16, 12, 14)
         sb.setSpacing(4)
@@ -331,6 +331,7 @@ class MainWindow(QMainWindow):
         self.nav_lib_btn = nav_btn(lambda: self._switch_page("library"), active=True)
         self.popular_btn = nav_btn(self.open_popular_dialog)
         self.fl_btn = nav_btn(lambda: self.open_filelist_search())
+        self.nav_tracked_btn = nav_btn(self.open_tracked_series)
         self.nav_hist_btn = nav_btn(lambda: self._switch_page("history"))
         sb.addStretch()
 
@@ -338,7 +339,7 @@ class MainWindow(QMainWindow):
         tv_pill = QFrame()
         tv_pill.setObjectName("tvPill")
         tp = QVBoxLayout(tv_pill)
-        tp.setContentsMargins(10, 8, 10, 8)
+        tp.setContentsMargins(10, 8, 10, 9)
         tp.setSpacing(6)
         tv_hdr = QHBoxLayout()
         tv_hdr.setSpacing(6)
@@ -349,20 +350,39 @@ class MainWindow(QMainWindow):
         self.tv_label.setStyleSheet("font-weight: 600; font-size: 8.5pt;")
         tv_hdr.addWidget(self.tv_dot)
         tv_hdr.addWidget(self.tv_label, 1)
-        self.refresh_btn = QToolButton()
-        self.refresh_btn.setCursor(Qt.PointingHandCursor)
-        self.refresh_btn.setFixedSize(26, 26)
-        self.refresh_btn.clicked.connect(self.refresh_tvs)
-        self.add_ip_btn = QToolButton()
-        self.add_ip_btn.setCursor(Qt.PointingHandCursor)
-        self.add_ip_btn.setFixedSize(26, 26)
-        self.add_ip_btn.clicked.connect(self.add_tv_by_ip)
-        tv_hdr.addWidget(self.refresh_btn)
-        tv_hdr.addWidget(self.add_ip_btn)
         tp.addLayout(tv_hdr)
+
+        self.tv_name_lbl = QLabel()
+        self.tv_name_lbl.setWordWrap(True)
+        self.tv_name_lbl.setMaximumWidth(186)
+        self.tv_name_lbl.setStyleSheet("font-size: 8.8pt; font-weight: 500; padding: 2px 0;")
+        tp.addWidget(self.tv_name_lbl)
+
         self.tv_combo = QComboBox()
+        self.tv_combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.tv_combo.setMinimumContentsLength(6)
+        self.tv_combo.setMaximumWidth(186)
+        self.tv_combo.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        self.tv_combo.view().setMinimumWidth(260)
         self.tv_combo.currentIndexChanged.connect(self._tv_changed)
+        self.tv_combo.hide()
         tp.addWidget(self.tv_combo)
+
+        tv_btns = QHBoxLayout()
+        tv_btns.setSpacing(6)
+        self.refresh_btn = QPushButton()
+        self.refresh_btn.setCursor(Qt.PointingHandCursor)
+        self.refresh_btn.setIconSize(QSize(13, 13))
+        self.refresh_btn.setStyleSheet("padding: 5px 6px; font-size: 8.2pt;")
+        self.refresh_btn.clicked.connect(self.refresh_tvs)
+        self.add_ip_btn = QPushButton()
+        self.add_ip_btn.setCursor(Qt.PointingHandCursor)
+        self.add_ip_btn.setIconSize(QSize(13, 13))
+        self.add_ip_btn.setStyleSheet("padding: 5px 6px; font-size: 8.2pt;")
+        self.add_ip_btn.clicked.connect(self.add_tv_by_ip)
+        tv_btns.addWidget(self.refresh_btn, 1)
+        tv_btns.addWidget(self.add_ip_btn, 1)
+        tp.addLayout(tv_btns)
         sb.addWidget(tv_pill)
         sb.addSpacing(8)
 
@@ -829,6 +849,7 @@ class MainWindow(QMainWindow):
         self.nav_lib_btn.setIcon(icons.icon("library", fg, 17))
         self.popular_btn.setIcon(icons.icon("popular", mu, 17))
         self.fl_btn.setIcon(icons.icon("search", mu, 17))
+        self.nav_tracked_btn.setIcon(icons.icon("bell", mu, 17))
         self.nav_hist_btn.setIcon(icons.icon("history", mu, 17))
         self.folders_btn.setIcon(icons.icon("folder", mu, 17))
         self.qr_btn.setIcon(icons.icon("qr", mu, 17))
@@ -896,6 +917,7 @@ class MainWindow(QMainWindow):
 
     def _apply_language(self):
         self.nav_lib_btn.setText("  " + self.t("nav_library"))
+        self._update_tracked_nav_label()
         self.nav_hist_btn.setText("  " + self.t("nav_history"))
         self.fl_btn.setText("  " + self.t("fl_btn_friendly").lstrip("🔍🔎 "))
         self.popular_btn.setText("  " + self.t("popular_btn_friendly").lstrip("🔥⭐🎬 "))
@@ -905,7 +927,9 @@ class MainWindow(QMainWindow):
         self.screen_off_btn.setToolTip(self.t("screen_off_tip"))
         self.settings_btn.setText("  " + self.t("settings_btn").lstrip("⚙ "))
         self.tv_label.setText(self.t("tv_label").rstrip(":"))
+        self.refresh_btn.setText(self.t("refresh"))
         self.refresh_btn.setToolTip(self.t("refresh"))
+        self.add_ip_btn.setText(self.t("add_ip_short"))
         self.add_ip_btn.setToolTip(self.t("add_tv_ip"))
         self.pill_all.setText(self.t("filter_all"))
         self.pill_movies.setText(self.t("filter_movies"))
@@ -956,8 +980,24 @@ class MainWindow(QMainWindow):
         if not self.playing_path:
             self.now_label.setText(self.t("nothing_playing"))
             self.mini_poster.hide()
+        if not self.renderers:
+            self.tv_name_lbl.setText(self.t("no_tv_combo"))
         if not self.renderers and self.tv_combo.count() == 1:
             self.tv_combo.setItemText(0, self.t("no_tv_combo"))
+
+    def _update_tracked_nav_label(self):
+        n = len(self.settings.get("tracked_series") or [])
+        base = self.t("nav_tracked")
+        self.nav_tracked_btn.setText(f"  {base} ({n})" if n else f"  {base}")
+
+    def open_tracked_series(self):
+        dlg = TrackedSeriesDialog(
+            self.settings, self.lang,
+            on_check_now=self._check_tracked_series_bg,
+            parent=self,
+        )
+        dlg.exec()
+        self._update_tracked_nav_label()
 
     def open_settings(self):
         web_url = self.web_remote.url if self.web_remote else ""
@@ -1214,16 +1254,23 @@ class MainWindow(QMainWindow):
             top_row.addWidget(hdr, 1)
             tid = str(t.get("id") or "")
             paused = bool(t.get("paused"))
-            pp_b = QToolButton()
-            pp_b.setText("▶" if paused else "⏸")
+            c_tok = themes.theme_tokens(self.settings.get("ui_theme", "default"))
+            pp_b = QPushButton(self.t("dl_resume_btn" if paused else "dl_pause_btn"))
+            pp_b.setIcon(icons.icon("play" if paused else "pause", c_tok["text"], 13))
+            pp_b.setIconSize(QSize(13, 13))
             pp_b.setToolTip(self.t("dl_resume_tip" if paused else "dl_pause_tip"))
-            pp_b.setFixedSize(26, 22)
+            pp_b.setCursor(Qt.PointingHandCursor)
+            pp_b.setStyleSheet("padding: 3px 10px; font-size: 8.3pt; border-radius: 7px;")
             pp_b.clicked.connect(lambda _=False, i=tid, act=("resume" if paused else "pause"): self._control_download(i, act))
             top_row.addWidget(pp_b)
-            del_b = QToolButton()
-            del_b.setText("✕")
+            del_b = QPushButton(self.t("dl_cancel_btn"))
             del_b.setToolTip(self.t("dl_remove_tip"))
-            del_b.setFixedSize(26, 22)
+            del_b.setCursor(Qt.PointingHandCursor)
+            del_b.setStyleSheet(
+                "QPushButton { background: #3b151c; color: #fca5a5; border: 1px solid #7f1d1d; "
+                "padding: 3px 10px; font-size: 8.3pt; border-radius: 7px; font-weight: 600; }"
+                "QPushButton:hover { background: #521d27; border-color: #ef4444; }"
+            )
             del_b.clicked.connect(lambda _=False, i=tid, nm=pretty_name(t["name"]): self._remove_download(i, nm))
             top_row.addWidget(del_b)
             bl.addLayout(top_row)
@@ -1431,10 +1478,14 @@ class MainWindow(QMainWindow):
         self.tv_combo.blockSignals(False)
         if not renderers:
             self.tv_combo.addItem(self.t("no_tv_combo"))
+            self.tv_combo.hide()
+            self.tv_name_lbl.setText(self.t("no_tv_combo"))
             self.current_renderer = None
+            self.tv_dot.setStyleSheet("background: #64748b; border-radius: 4px;")
             self.status(self.t("status_no_tv"), error=True)
             self._update_play_button()
             return
+        self.tv_combo.setVisible(len(renderers) > 1)
         idx = next((i for i, r in enumerate(renderers) if r.ip == self.settings.get("last_tv_ip")), 0)
         self.tv_combo.setCurrentIndex(idx)
         self._tv_changed(idx)
@@ -1444,12 +1495,16 @@ class MainWindow(QMainWindow):
         if 0 <= idx < len(self.renderers):
             self.current_renderer = self.renderers[idx]
             self.tv_dot.setStyleSheet("background: #22c55e; border-radius: 4px;")
+            self.tv_name_lbl.setText(f"{self.current_renderer.name}\n{self.current_renderer.ip}")
+            self.tv_combo.setToolTip(f"{self.current_renderer.name} ({self.current_renderer.ip})")
             self.settings["last_tv_ip"] = self.current_renderer.ip
             self.save_settings()
             self.run(self._read_volume, self.current_renderer, done=self._volume_read, failed=lambda _: None)
         else:
             self.current_renderer = None
             self.tv_dot.setStyleSheet("background: #64748b; border-radius: 4px;")
+            self.tv_name_lbl.setText(self.t("no_tv_combo"))
+            self.tv_combo.setToolTip("")
         self._update_play_button()
 
     @staticmethod
@@ -1511,6 +1566,7 @@ class MainWindow(QMainWindow):
             if not filelist.is_configured(self.settings):
                 return
         FileListDialog(self.settings, self.lang, parent=self, initial_query=initial_query).exec()
+        self._update_tracked_nav_label()
 
     def open_popular_dialog(self):
         PopularDialog(self.settings, self.lang, on_search_filelist=self.open_filelist_search, parent=self).exec()
