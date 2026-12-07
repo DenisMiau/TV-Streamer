@@ -761,6 +761,28 @@ class HistoryView(QWidget):
         hdr.addWidget(self.stat_progress)
         root.addLayout(hdr)
 
+        stats_row = QHBoxLayout()
+        stats_row.setSpacing(10)
+        self._stat_cards = []
+        for _ in range(3):
+            card = QFrame()
+            card.setObjectName("details")
+            cl = QVBoxLayout(card)
+            cl.setContentsMargins(14, 10, 14, 10)
+            cl.setSpacing(2)
+            val_lbl = QLabel("0")
+            vf = QFont()
+            vf.setPointSize(16)
+            vf.setBold(True)
+            val_lbl.setFont(vf)
+            cap_lbl = QLabel("")
+            cap_lbl.setStyleSheet("color: #8a909e; font-size: 8.8pt;")
+            cl.addWidget(val_lbl)
+            cl.addWidget(cap_lbl)
+            stats_row.addWidget(card, 1)
+            self._stat_cards.append((val_lbl, cap_lbl))
+        root.addLayout(stats_row)
+
         self.list_w = QListWidget()
         self.list_w.itemSelectionChanged.connect(self._on_sel)
         root.addWidget(self.list_w, 1)
@@ -774,6 +796,15 @@ class HistoryView(QWidget):
 
         self.stat_watched.setText(i18n.tr(lang, "history_watched_count", n=len(watched)))
         self.stat_progress.setText(i18n.tr(lang, "history_in_progress", n=len(positions)))
+        ep_cnt = sum(1 for p in watched if _EP_RE.search(os.path.basename(p)))
+        mov_cnt = max(0, len(watched) - ep_cnt)
+        est_hours = round(mov_cnt * 2.0 + ep_cnt * 0.75, 1)
+        self._stat_cards[0][0].setText(str(len(watched)))
+        self._stat_cards[0][1].setText(f"{i18n.tr(lang, 'hist_stat_watched')} ({mov_cnt} 🎬 · {ep_cnt} 📺)")
+        self._stat_cards[1][0].setText(f"~{est_hours:g}h")
+        self._stat_cards[1][1].setText(i18n.tr(lang, "hist_stat_hours"))
+        self._stat_cards[2][0].setText(str(len(positions)))
+        self._stat_cards[2][1].setText(i18n.tr(lang, "hist_stat_inprog"))
 
         rows = []
         seen = set()

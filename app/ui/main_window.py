@@ -1,6 +1,7 @@
 """Main window of TV Streamer."""
 import logging
 import os
+import random
 import re
 import shutil
 import subprocess
@@ -482,6 +483,12 @@ class MainWindow(QMainWindow):
         self.unwatched_check.toggled.connect(self._unwatched_changed)
         filter_row.addWidget(self.unwatched_check)
 
+        self.surprise_btn = QPushButton()
+        self.surprise_btn.setObjectName("filterPill")
+        self.surprise_btn.setCursor(Qt.PointingHandCursor)
+        self.surprise_btn.clicked.connect(self.surprise_me)
+        filter_row.addWidget(self.surprise_btn)
+
         self.view_grid_btn = QPushButton()
         self.view_grid_btn.setObjectName("filterPill")
         self.view_grid_btn.setProperty("active", self._view_mode == "grid")
@@ -563,6 +570,9 @@ class MainWindow(QMainWindow):
         self.dl_items_layout = QVBoxLayout()
         self.dl_items_layout.setSpacing(5)
         df.addLayout(self.dl_items_layout)
+        self.dl_shutdown_chk = QCheckBox()
+        self.dl_shutdown_chk.setStyleSheet("font-size: 8.6pt; color: #9aa4b2;")
+        df.addWidget(self.dl_shutdown_chk)
         self.dl_frame.hide()
         lib_layout.addWidget(self.dl_frame)
         splitter.addWidget(lib)
@@ -983,6 +993,18 @@ class MainWindow(QMainWindow):
         if self._view_mode == "grid":
             self._rebuild_poster_grid()
 
+    def surprise_me(self):
+        watched_set = {os.path.normcase(p) for p in (self.settings.get("watched") or [])}
+        unwatched = [p for p in self._all_library_files if os.path.normcase(p) not in watched_set and os.path.isfile(p)]
+        if not unwatched:
+            self.status(self.t("surprise_empty"), error=True)
+            return
+        movies = [p for p in unwatched if not re.search(r"\bS\d{1,2}E\d{1,3}\b", os.path.basename(p), re.I)]
+        pick = random.choice(movies or unwatched)
+        self._switch_page("library")
+        self._select_path(pick)
+        self.status(f"🎲  {pretty_name(pick)}")
+
     def _set_controls_enabled(self, enabled):
         for w in (self.pp_btn, self.stop_btn, self.seek_slider):
             w.setEnabled(enabled)
@@ -1033,9 +1055,11 @@ class MainWindow(QMainWindow):
         self.sort_combo.setItemText(0, self.t("sort_name"))
         self.sort_combo.setItemText(1, self.t("sort_newest"))
         self.unwatched_check.setText(self.t("unwatched_only"))
+        self.surprise_btn.setText(self.t("surprise_btn"))
         self.queue_label.setText(self.t("queue_title"))
         self.q_clear_btn.setText(self.t("queue_clear"))
         self.dl_title_lbl.setText(self.t("dl_active_title"))
+        self.dl_shutdown_chk.setText(self.t("dl_shutdown_chk"))
         self.sleep_label.setText(self.t("sleep_timer_label"))
         for i, key in enumerate(("sleep_off", "sleep_15", "sleep_30", "sleep_45", "sleep_60", "sleep_90", "sleep_end")):
             self.sleep_combo.setItemText(i, self.t(key))
@@ -1617,6 +1641,14 @@ class MainWindow(QMainWindow):
                 self.status(msg)
                 if hasattr(self, "tray") and self.tray.isVisible():
                     self.tray.showMessage(config.APP_NAME, msg, self._app_icon, 6000)
+            if not active and self.dl_shutdown_chk.isChecked():
+                self.dl_shutdown_chk.setChecked(False)
+                if self.last_state not in ("PLAYING", "PAUSED_PLAYBACK"):
+                    msg_sd = self.t("dl_shutdown_triggered")
+                    self.status(msg_sd)
+                    if hasattr(self, "tray") and self.tray.isVisible():
+                        self.tray.showMessage(config.APP_NAME, msg_sd, self._app_icon, 6000)
+                    QTimer.singleShot(2000, power.shutdown_pc)
             if not self._pending_new_files and self.pending_check_timer.isActive():
                 self.pending_check_timer.stop()
             self._populate_library()

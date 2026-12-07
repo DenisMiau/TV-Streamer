@@ -16,7 +16,7 @@ import urllib.parse
 import zlib
 from http.server import BaseHTTPRequestHandler
 
-from . import config, dlna, filelist, mkv, opensubtitles, power, subtitles, sysinfo, themes, tmdb, transcoder
+from . import config, dlna, filelist, iptv, mkv, opensubtitles, power, subtitles, sysinfo, themes, tmdb, transcoder
 from .bandwidth import BandwidthManager, scrub_secrets
 from .languages import language_name, matches_language
 from .media_server import MediaServer, _ExclusiveHTTPServer
@@ -269,6 +269,7 @@ HTML_PAGE = """<!doctype html>
   <h1>
     <span>TV Streamer</span>
     <span class="hdr-right">
+      <select id="profSel" class="hidden" aria-label="Profile" style="flex:0 0 auto;min-width:auto;padding:5px 8px;font-size:0.82rem;border-radius:8px;" onchange="switchProfile(this.value)"></select>
       <span class="muted" id="state">Idle</span>
       <select id="langSel" aria-label="Language" onchange="setLang(this.value)">
         <option value="en">EN</option>
@@ -281,6 +282,7 @@ HTML_PAGE = """<!doctype html>
     <button class="active" id="navHome" onclick="setPage('home')">📺 Home</button>
     <button id="navSearch" class="hidden" onclick="setPage('search')">🔍 Search</button>
     <button id="navPopular" onclick="setPage('popular')">🔥 Popular</button>
+    <button id="navIptv" onclick="setPage('iptv')">📺 Live TV</button>
   </div>
 
   <div id="pageHome">
@@ -299,6 +301,7 @@ HTML_PAGE = """<!doctype html>
       <button id="btnStop" onclick="cmd('/api/stop')">Stop</button>
       <button onclick="cmd('/api/skip',{delta:-10})">−10s</button>
       <button onclick="cmd('/api/skip',{delta:30})">+30s</button>
+      <button id="btnLiveJump" class="hidden" style="background:#7f1d1d;border-color:#ef4444;color:#fecaca;font-weight:700;" onclick="jumpLive()">🔴 LIVE</button>
       <button id="btnMute" onclick="cmd('/api/mute')">Mute</button>
       <button id="btnScreenOff" onclick="cmd('/api/screen_off')">Screen Off</button>
     </div>
@@ -398,6 +401,7 @@ HTML_PAGE = """<!doctype html>
       <div class="row" style="gap:5px;">
         <button class="sm active" id="btnViewGrid" onclick="setViewMode('grid')">Grid</button>
         <button class="sm" id="btnViewList" onclick="setViewMode('list')">List</button>
+        <button class="sm" id="btnSurprise" onclick="surpriseMe()">🎲</button>
       </div>
     </div>
     <input type="text" id="filter" placeholder="Search library…" oninput="renderLib()">
@@ -413,6 +417,18 @@ HTML_PAGE = """<!doctype html>
   </div>
 
   <div class="card muted" id="sys">Loading system status…</div>
+  </div>
+
+  <div id="pageIptv" class="hidden">
+  <div class="card">
+    <h2 id="hdrIptv">Live TV</h2>
+    <div class="row" style="margin-bottom:8px;">
+      <select id="iptvPl" onchange="loadIptvChannels()"></select>
+      <button class="sm" id="btnIptvFav" onclick="toggleIptvFavOnly()">★</button>
+    </div>
+    <input type="text" id="iptvFilter" placeholder="Search channels…" oninput="renderIptv()">
+    <div class="list" id="iptvList"></div>
+  </div>
   </div>
 
   <div id="pageSearch" class="hidden">
@@ -568,6 +584,7 @@ const I18N = {
     preparing: 'Preparing & sending to TV…', playing: 'Playing', error: 'Error: ',
     loading_sys: 'Loading system status…', server_ok: 'Server OK', free: 'free',
     wl_add: '+ Watchlist', wl_added: '✓ Watchlist',
+    nav_iptv: 'Live TV', iptv_hdr: 'Live TV', iptv_search_ph: 'Search channels…', iptv_loading: 'Loading channels…', iptv_empty: 'No channels found', profile_default: 'Default', surprise_empty: 'No unwatched videos',
     states: {
       PLAYING: 'Playing', PAUSED_PLAYBACK: 'Paused', STOPPED: 'Stopped',
       TRANSITIONING: 'Loading…', NO_MEDIA_PRESENT: 'Idle', NO_TV: 'No TV'
@@ -607,6 +624,7 @@ const I18N = {
     preparing: 'Se pregătește și se trimite la TV…', playing: 'Redare', error: 'Eroare: ',
     loading_sys: 'Se încarcă starea sistemului…', server_ok: 'Server OK', free: 'liber',
     wl_add: '+ De văzut', wl_added: '✓ De văzut',
+    nav_iptv: 'Live TV', iptv_hdr: 'Live TV', iptv_search_ph: 'Caută canale…', iptv_loading: 'Se încarcă canalele…', iptv_empty: 'Niciun canal găsit', profile_default: 'Principal', surprise_empty: 'Nu sunt filme nevăzute',
     states: {
       PLAYING: 'Redare', PAUSED_PLAYBACK: 'Pauză', STOPPED: 'Oprit',
       TRANSITIONING: 'Se încarcă…', NO_MEDIA_PRESENT: 'Inactiv', NO_TV: 'Fără TV'
@@ -686,6 +704,9 @@ function applyLang(){
   $('navHome').textContent = T('nav_home');
   $('navSearch').textContent = torProvLabel;
   $('navPopular').textContent = T('nav_popular');
+  if($('navIptv')) $('navIptv').textContent = T('nav_iptv');
+  if($('hdrIptv')) $('hdrIptv').textContent = T('iptv_hdr');
+  if($('iptvFilter')) $('iptvFilter').placeholder = T('iptv_search_ph');
   $('btnPlayerAdv').textContent = T('player_adv');
   $('filter').placeholder = T('search_ph');
   $('hdrDl').textContent = T('downloads');
@@ -706,16 +727,20 @@ async function setLang(code){
   try { await api('/api/lang', {lang: code}); } catch(e){}
 }
 let popLoaded = false, flLoaded = false, flEnabled = false, wlKeys = new Set();
+let iptvLoaded = false, iptvChannels = [], iptvFavs = new Set(), iptvFavOnly = false;
 let torProv = 'filelist', torProvLabel = 'FileList', subProvLabel = 'OpenSubtitles';
 let lastCfgSig = '', lastFoldersKey = '', lastMetaProv = '';
 function setPage(p){
   $('pageHome').classList.toggle('hidden', p !== 'home');
   $('pageSearch').classList.toggle('hidden', p !== 'search');
   $('pagePopular').classList.toggle('hidden', p !== 'popular');
+  $('pageIptv').classList.toggle('hidden', p !== 'iptv');
   $('navHome').classList.toggle('active', p === 'home');
   $('navSearch').classList.toggle('active', p === 'search');
   $('navPopular').classList.toggle('active', p === 'popular');
+  $('navIptv').classList.toggle('active', p === 'iptv');
   if(p === 'popular' && !popLoaded){ popLoaded = true; loadPopular(); }
+  if(p === 'iptv' && !iptvLoaded){ iptvLoaded = true; loadIptvPlaylists(); }
   if(p === 'search' && !flLoaded && flEnabled){
     flLoaded = true;
     if(!$('flQuery').value.trim()) searchFL('latest');
@@ -750,6 +775,15 @@ async function initLang(isLiveSync){
     if(d.cfg_sig) lastCfgSig = d.cfg_sig;
     $('navSearch').classList.toggle('hidden', !flEnabled);
     if(Array.isArray(d.watchlist_keys)) wlKeys = new Set(d.watchlist_keys);
+    if(Array.isArray(d.profiles) && $('profSel')){
+      const hasCustom = d.profiles.length > 0;
+      $('profSel').classList.toggle('hidden', !hasCustom);
+      if(hasCustom){
+        const cur = d.active_profile || '';
+        $('profSel').innerHTML = `<option value="">👤 ${esc(T('profile_default'))}</option>` + d.profiles.map(p => `<option value="${esc(p)}">👤 ${esc(p)}</option>`).join('');
+        $('profSel').value = cur;
+      }
+    }
     if(d.theme) applyTheme(d.theme, d.theme_id);
     if(isLiveSync){
       if(torProv !== prevTor || flEnabled !== prevFlEn){
@@ -1361,6 +1395,67 @@ async function toggleWatchlist(idx){
     renderPopItems();
   } catch(e){ $('status').textContent = T('error') + e.message; }
 }
+async function switchProfile(name){
+  try {
+    await api('/api/profile', {name: name || ''});
+    await loadLib();
+  } catch(e){ $('status').textContent = T('error') + e.message; }
+}
+function surpriseMe(){
+  const pool = library.filter(it => !it.watched);
+  if(!pool.length){ $('status').textContent = T('surprise_empty'); return; }
+  const pick = pool[Math.floor(Math.random() * pool.length)];
+  pickItem(pick.id);
+}
+async function loadIptvPlaylists(){
+  try {
+    const d = await api('/api/iptv/playlists');
+    iptvFavs = new Set(d.favorites || []);
+    const sel = $('iptvPl');
+    sel.innerHTML = (d.playlists || []).map(p => `<option value="${esc(p.source)}">${esc(p.name)}</option>`).join('');
+    loadIptvChannels();
+  } catch(e){ $('iptvList').innerHTML = `<div class="muted">${esc(T('error') + e.message)}</div>`; }
+}
+async function loadIptvChannels(){
+  const src = $('iptvPl').value || '';
+  if(!src) return;
+  $('iptvList').innerHTML = `<div class="muted">${T('iptv_loading')}</div>`;
+  try {
+    const d = await api('/api/iptv/channels?source=' + encodeURIComponent(src));
+    iptvChannels = d.channels || [];
+    renderIptv();
+  } catch(e){ $('iptvList').innerHTML = `<div class="muted">${esc(T('error') + e.message)}</div>`; }
+}
+function toggleIptvFavOnly(){
+  iptvFavOnly = !iptvFavOnly;
+  $('btnIptvFav').classList.toggle('active', iptvFavOnly);
+  renderIptv();
+}
+function renderIptv(){
+  const q = ($('iptvFilter').value || '').trim().toLowerCase();
+  const list = iptvChannels.filter(c => (!iptvFavOnly || iptvFavs.has(c.url)) && (!q || c.name.toLowerCase().includes(q) || (c.group||'').toLowerCase().includes(q)));
+  if(!list.length){ $('iptvList').innerHTML = `<div class="muted">${T('iptv_empty')}</div>`; return; }
+  $('iptvList').innerHTML = list.slice(0, 150).map((c) =>
+    `<div class="item"><span class="name">${esc(c.name)} <span class="muted" style="font-size:0.78rem;">${esc(c.group||'')}</span></span>`
+    + `<button class="primary sm" onclick="playIptv(${iptvChannels.indexOf(c)})">${T('play')}</button></div>`
+  ).join('');
+}
+async function playIptv(idx){
+  const c = iptvChannels[idx];
+  if(!c) return;
+  $('status').textContent = T('preparing');
+  try {
+    await api('/api/iptv/play', {url: c.url, name: c.name});
+    $('btnLiveJump').classList.remove('hidden');
+    $('status').textContent = '🔴 LIVE: ' + c.name;
+    setPage('home');
+  } catch(e){ $('status').textContent = T('error') + e.message; }
+}
+async function jumpLive(){
+  try {
+    await api('/api/live/jump', {});
+  } catch(e){ $('status').textContent = T('error') + e.message; }
+}
 async function findPopOnFL(idx){
   const it = popItems[idx];
   if(!flEnabled || !it) return;
@@ -1948,7 +2043,20 @@ class WebRemoteServer:
                             "theme_id": theme_id,
                             "theme": themes.theme_tokens(theme_id),
                             "watchlist_keys": [str(x.get("key") or "") for x in (settings.get("watchlist") or [])],
+                            "profiles": config.list_profiles(settings),
+                            "active_profile": settings.get("active_profile", ""),
                         })
+                    elif parsed.path == "/api/iptv/playlists":
+                        settings = srv._settings_getter()
+                        pls = [{"name": n, "source": s} for n, s in iptv.PRESET_PLAYLISTS]
+                        for item in (settings.get("iptv_playlists") or []):
+                            if isinstance(item, dict) and item.get("source"):
+                                pls.append({"name": item.get("name") or item["source"], "source": item["source"]})
+                        self._json(200, {"playlists": pls, "favorites": list(settings.get("iptv_favorites") or [])})
+                    elif parsed.path == "/api/iptv/channels":
+                        src = (qs.get("source") or [""])[0]
+                        channels = iptv.load_playlist(src) if src else []
+                        self._json(200, {"channels": channels[:400]})
                     elif parsed.path == "/api/trailer":
                         settings = srv._settings_getter()
                         tid = int((qs.get("id") or ["0"])[0] or 0)
@@ -2269,6 +2377,44 @@ class WebRemoteServer:
                     elif self.path == "/api/screen_off":
                         power.turn_off_screen(150)
                         self._json(200, {"message": "OK"})
+                    elif self.path == "/api/profile":
+                        name = str(body.get("name", "") or "").strip()
+                        settings = srv._settings_getter()
+                        config.switch_profile(settings, name)
+                        try:
+                            config.save_settings(settings)
+                        except OSError:
+                            pass
+                        self._json(200, {"ok": True, "active_profile": settings.get("active_profile", "")})
+                    elif self.path == "/api/iptv/play":
+                        if not r:
+                            self._json(400, {"error": "No TV selected"})
+                            return
+                        stream_url = str(body.get("url", "") or "").strip()
+                        ch_name = str(body.get("name", "Live TV") or "Live TV").strip()
+                        if not iptv.is_valid_stream_url(stream_url):
+                            self._json(400, {"error": "Invalid stream URL"})
+                            return
+                        entry = srv.media_server.publish_live(stream_url, ch_name)
+                        local_ip = dlna.local_ip_towards(r.ip)
+                        live_url, didl = srv.media_server.didl_live(entry, local_ip)
+                        r.load(live_url, didl)
+                        with srv._lock:
+                            srv.current_title = f"🔴 LIVE: {ch_name}"
+                        self._json(200, {"ok": True})
+                    elif self.path == "/api/live/jump":
+                        if not r:
+                            self._json(400, {"error": "No TV selected"})
+                            return
+                        entries = list(srv.media_server.live_entries.values())
+                        if not entries:
+                            self._json(400, {"error": "No active live stream"})
+                            return
+                        entry = entries[0]
+                        local_ip = dlna.local_ip_towards(r.ip)
+                        live_url, didl = srv.media_server.didl_live(entry, local_ip, offset=entry.live_edge_offset())
+                        r.load(live_url, didl)
+                        self._json(200, {"ok": True})
                     elif self.path == "/api/watchlist":
                         item = body.get("item") or {}
                         if not isinstance(item, dict) or not item.get("title"):

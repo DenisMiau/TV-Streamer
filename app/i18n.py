@@ -520,6 +520,13 @@ STRINGS = {
         "iptv_live_tip": "Jump back to live broadcast",
         "iptv_no_ffmpeg": "FFmpeg is required to relay live streams to TV.",
         "iptv_del_pl": "Remove playlist",
+        "surprise_btn": "🎲 Surprise me",
+        "surprise_empty": "No unwatched videos found in your library.",
+        "dl_shutdown_chk": "Shut down PC when all downloads finish",
+        "dl_shutdown_triggered": "All downloads finished — shutting down PC in 10 seconds…",
+        "hist_stat_watched": "Watched",
+        "hist_stat_hours": "Est. watch time",
+        "hist_stat_inprog": "In progress",
     },
     "ro": {
         "tv_label": "TV:",
@@ -1035,6 +1042,13 @@ STRINGS = {
         "iptv_live_tip": "Revino la transmisia în direct",
         "iptv_no_ffmpeg": "FFmpeg este necesar pentru a retransmite canale live către TV.",
         "iptv_del_pl": "Șterge playlist",
+        "surprise_btn": "🎲 Surprinde-mă",
+        "surprise_empty": "Nu s-au găsit filme nevăzute în bibliotecă.",
+        "dl_shutdown_chk": "Oprește PC-ul când se termină descărcările",
+        "dl_shutdown_triggered": "Toate descărcările s-au terminat — PC-ul se oprește în 10 secunde…",
+        "hist_stat_watched": "Văzute",
+        "hist_stat_hours": "Timp estimat",
+        "hist_stat_inprog": "În curs",
     },
 }
 
