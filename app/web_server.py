@@ -665,7 +665,7 @@ async function initLang(isLiveSync){
         flLoaded = false;
         if(!flEnabled && !$('pageSearch').classList.contains('hidden')) setPage('home');
         else if(flEnabled && !$('pageSearch').classList.contains('hidden')) searchFL($('flQuery').value.trim() ? 'search' : 'latest');
-        if(popItems.length) renderPopPage();
+        if(popItems.length) renderPopItems();
       }
       if(lastFoldersKey !== prevFolders || lastMetaProv !== prevMeta){
         loadLib();
@@ -1083,7 +1083,7 @@ function renderFlPage(){
       + (r.category ? `<span class="badge">${esc(r.category)}</span>` : '')
       + `</div></div>`
       + `<div class="fl-actions">`
-      + `<button class="primary sm" onclick="downloadFL(${r.id}, ${origIdx})">↓</button>`
+      + `<button class="primary sm" onclick="downloadFL(${origIdx})">↓</button>`
       + `<button class="sm" onclick="openFlModal(${origIdx})" title="${esc(T('fl_details_tip'))}">i</button>`
       + `</div>`
       + `</div>`;
@@ -1116,11 +1116,12 @@ function renderFlPage(){
     }).catch(()=>{});
   });
 }
-async function downloadFL(id, origIdx){
+async function downloadFL(origIdx){
   $('status').textContent = T('dl_url_started');
-  const r = (origIdx !== undefined && flResults[origIdx]) || flResults.find(x => x.id === id) || {};
+  const r = (origIdx !== undefined && flResults[origIdx]) || {};
+  if(!r.id && r.id !== 0) return;
   try {
-    const d = await api('/api/filelist/download', {id, name: r.name || '', category: r.category || ''});
+    const d = await api('/api/filelist/download', {id: r.id, name: r.name || '', category: r.category || ''});
     const msg = T('torrent_opened')(d.name);
     $('status').textContent = msg;
     window.alert(msg);
@@ -1168,7 +1169,7 @@ function openFlModal(idx){
   }
   $('flmDl').textContent = T('fl_dl_btn');
   $('flmClose').textContent = T('close');
-  $('flmDl').onclick = () => { $('flModal').classList.add('hidden'); downloadFL(r.id, idx); };
+  $('flmDl').onclick = () => { $('flModal').classList.add('hidden'); downloadFL(idx); };
   $('flmRevHdr').textContent = T('fl_reviews_hdr');
   $('flmRevs').innerHTML = `<div class="muted">${T('fl_reviews_loading')}</div>`;
   $('flModal').classList.remove('hidden');
@@ -1196,6 +1197,29 @@ function togglePopForYou(){
   popPage = 1;
   loadPopular();
 }
+function renderPopItems(){
+  if(!popItems.length){ $('popList').innerHTML = `<div class="muted">${T('pop_empty')}</div>`; return; }
+  $('popList').innerHTML = popItems.map((it, idx) => {
+    const meta = [it.year, it.rating ? '★ ' + it.rating : ''].filter(Boolean).join(' • ');
+    const ov = (it.overview || '').length > 130 ? it.overview.slice(0, 127).trim() + '…' : (it.overview || '');
+    const poster = it.has_poster ? `<img src="/api/pop_poster?key=${encodeURIComponent(it.key)}" loading="lazy" alt="">` : '🎬';
+    let relBadge = '';
+    if(it.release_status === 'streaming') relBadge = `<span class="badge rel-stream">${T('rel_streaming')}</span>`;
+    else if(it.release_status === 'cinema') relBadge = `<span class="badge rel-cinema">${T('rel_cinema')}</span>`;
+    else if(it.release_status === 'upcoming') relBadge = `<span class="badge rel-soon">${T('rel_upcoming')}${it.release_date ? ' (' + esc(it.release_date) + ')' : ''}</span>`;
+    return `<div class="fl-card">`
+      + `<div class="fl-poster">${poster}</div>`
+      + `<div class="fl-body">`
+      + `<div class="fl-title">${esc(it.title)} <span class="gold">${esc(meta)}</span> ${relBadge}</div>`
+      + (ov ? `<div class="fl-rel">${esc(ov)}</div>` : '')
+      + `</div>`
+      + `<div class="fl-actions">`
+      + (flEnabled ? `<button class="primary sm" onclick="findPopOnFL(${idx})">${esc(T('pop_find_fl').replace('FileList', torProvLabel))}</button>` : '')
+      + `<button class="sm" onclick="openPopTrailer(${idx})">▶ Trailer</button>`
+      + `</div>`
+      + `</div>`;
+  }).join('');
+}
 async function loadPopular(){
   const src = popForYou ? 'foryou' : ($('popSource').value || 'trending');
   const typ = $('popType').value || 'movie';
@@ -1216,27 +1240,7 @@ async function loadPopular(){
     const d = await api('/api/popular?source=' + encodeURIComponent(src) + '&type=' + encodeURIComponent(typ) + '&genre=' + encodeURIComponent(genre) + '&only_fl=' + onlyFl + '&page=' + popPage);
     popItems = d.items || [];
     $('btnPopNext').disabled = isForYou || (popItems.length < 15 && onlyFl !== '1') || popPage >= 20;
-    if(!popItems.length){ $('popList').innerHTML = `<div class="muted">${T('pop_empty')}</div>`; return; }
-    $('popList').innerHTML = popItems.map((it, idx) => {
-      const meta = [it.year, it.rating ? '★ ' + it.rating : ''].filter(Boolean).join(' • ');
-      const ov = (it.overview || '').length > 130 ? it.overview.slice(0, 127).trim() + '…' : (it.overview || '');
-      const poster = it.has_poster ? `<img src="/api/pop_poster?key=${encodeURIComponent(it.key)}" loading="lazy" alt="">` : '🎬';
-      let relBadge = '';
-      if(it.release_status === 'streaming') relBadge = `<span class="badge rel-stream">${T('rel_streaming')}</span>`;
-      else if(it.release_status === 'cinema') relBadge = `<span class="badge rel-cinema">${T('rel_cinema')}</span>`;
-      else if(it.release_status === 'upcoming') relBadge = `<span class="badge rel-soon">${T('rel_upcoming')}${it.release_date ? ' (' + esc(it.release_date) + ')' : ''}</span>`;
-      return `<div class="fl-card">`
-        + `<div class="fl-poster">${poster}</div>`
-        + `<div class="fl-body">`
-        + `<div class="fl-title">${esc(it.title)} <span class="gold">${esc(meta)}</span> ${relBadge}</div>`
-        + (ov ? `<div class="fl-rel">${esc(ov)}</div>` : '')
-        + `</div>`
-        + `<div class="fl-actions">`
-        + (flEnabled ? `<button class="primary sm" onclick="findPopOnFL(${idx})">${esc(T('pop_find_fl').replace('FileList', torProvLabel))}</button>` : '')
-        + `<button class="sm" onclick="openPopTrailer(${idx})">▶ Trailer</button>`
-        + `</div>`
-        + `</div>`;
-    }).join('');
+    renderPopItems();
   } catch(e){
     $('popList').innerHTML = `<div class="muted">${esc(T('error') + e.message)}</div>`;
   } finally {

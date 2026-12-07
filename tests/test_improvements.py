@@ -797,6 +797,23 @@ def test_multi_api_providers():
         urllib.request.urlopen = lambda req, timeout=14: _FakeResp(b'<a href="magnet:?xt=urn:btih:0123456789abcdef&amp;dn=Dune">Magnet</a>')
         mag = filelist._resolve_1337x_magnet("https://1337x.to/torrent/555123/Dune-2024-2160p-HDR/")
         assert mag.startswith("magnet:?xt=urn:btih:0123456789abcdef&dn=Dune")
+
+        # SSRF guards for 1337x magnet resolution & SpeedApp Bearer token download
+        for bad_1337 in ("https://127.0.0.1/torrent/1/x/", "https://evil.example.com/torrent/1/x/"):
+            try:
+                filelist._resolve_1337x_magnet(bad_1337)
+                raise AssertionError(f"Expected RuntimeError for unsafe 1337x host: {bad_1337}")
+            except RuntimeError:
+                pass
+        for bad_sa in ("http://speedapp.io/dl/1", "https://evil.example.com/dl/1", "https://127.0.0.1/dl/1"):
+            try:
+                filelist.download_result({"id": "sa:1", "provider": "speedapp", "download_url": bad_sa}, {"speedapp_token": "tok"})
+                raise AssertionError(f"Expected RuntimeError for unsafe SpeedApp host: {bad_sa}")
+            except RuntimeError:
+                pass
+        # Web Remote JS: index-only downloadFL + renderPopItems defined
+        assert "onclick=\"downloadFL(${origIdx})\"" in HTML_PAGE
+        assert "function renderPopItems()" in HTML_PAGE
     finally:
         urllib.request.urlopen = orig_open
 

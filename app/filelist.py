@@ -10,7 +10,7 @@ import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 
-from . import config
+from . import config, dlna
 from .bandwidth import download_from_url, open_torrent_file, scrub_secrets
 
 log = logging.getLogger(__name__)
@@ -770,10 +770,14 @@ def search_1337x(query: str, category: str = "video", mode: str = "search", limi
     )
 
 
+_1337X_HOSTS = frozenset(urllib.parse.urlparse(m).hostname for m in _1337X_MIRRORS)
+
+
 def _resolve_1337x_magnet(details_url: str) -> str:
     parsed = urllib.parse.urlparse((details_url or "").strip())
-    if parsed.scheme != "https" or not parsed.netloc:
-        raise RuntimeError("Link invalid pentru 1337x.")
+    host = (parsed.hostname or "").strip().lower()
+    if parsed.scheme != "https" or not host or dlna.is_lan_ip(host) or host not in _1337X_HOSTS:
+        raise RuntimeError("Link invalid sau nesigur pentru 1337x.")
     req = urllib.request.Request(details_url, headers={
         "Accept": "text/html,application/xhtml+xml",
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
@@ -828,6 +832,10 @@ def download_result(result: dict, settings: dict, progress=None, cancel_event=No
         token = (settings.get("speedapp_token") or "").strip()
         if not dl_url or not token:
             raise RuntimeError("Lipsește SpeedApp API Token în Setări.")
+        parsed_sa = urllib.parse.urlparse(dl_url)
+        sa_host = (parsed_sa.hostname or "").strip().lower()
+        if parsed_sa.scheme != "https" or not sa_host or dlna.is_lan_ip(sa_host) or not (sa_host == "speedapp.io" or sa_host.endswith(".speedapp.io")):
+            raise RuntimeError("SpeedApp returned an unsafe download host.")
         os.makedirs(dest_dir, exist_ok=True)
         req = urllib.request.Request(dl_url, headers={"Authorization": f"Bearer {token}", "User-Agent": "TVStreamer/1.0"})
         with urllib.request.urlopen(req, timeout=20) as r:

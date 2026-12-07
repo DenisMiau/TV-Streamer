@@ -1257,6 +1257,7 @@ class MainWindow(QMainWindow):
                 else:
                     updater.launch_silent_installer(path)
                 self._quitting = True
+                self.close()
                 QApplication.quit()
             except Exception as exc:  # noqa: BLE001
                 QMessageBox.warning(self, self.t("update_title"), self.t("update_failed", msg=exc))
@@ -3241,7 +3242,7 @@ class MainWindow(QMainWindow):
         self.poll_timer.stop()
         if self._cancel_event:
             self._cancel_event.set()
-        if self.playing_path and self.last_state in ("PLAYING", "PAUSED_PLAYBACK"):
+        if not self._quitting and self.playing_path and self.last_state in ("PLAYING", "PAUSED_PLAYBACK"):
             answer = QMessageBox.question(self, config.APP_NAME, self.t("close_confirm"))
             if answer != QMessageBox.Yes:
                 self.poll_timer.start()

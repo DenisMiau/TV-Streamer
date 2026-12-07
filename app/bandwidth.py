@@ -203,6 +203,9 @@ def download_from_url(url: str, dest_dir: str, progress=None, cancel_event=None,
             ctype = r.headers.get("Content-Type") or ""
             filename = _extract_filename(r.geturl() or url, r.headers)
             total = int(r.headers.get("Content-Length") or 0)
+            max_bytes = 25 * 1024 * 1024  # 25 MB safety cap for .torrent downloads
+            if total > max_bytes:
+                raise RuntimeError("Fișierul depășește limita de siguranță (25 MB).")
             first_chunk = r.read(256 * 1024)
             if not first_chunk:
                 raise RuntimeError("Server returned an empty file.")
@@ -224,8 +227,10 @@ def download_from_url(url: str, dest_dir: str, progress=None, cancel_event=None,
                     chunk = r.read(256 * 1024)
                     if not chunk:
                         break
-                    fh.write(chunk)
                     done += len(chunk)
+                    if done > max_bytes:
+                        raise RuntimeError("Fișierul depășește limita de siguranță (25 MB).")
+                    fh.write(chunk)
                     if progress and total > 0:
                         progress(min(0.99, done / total))
         os.replace(tmp_path, dest)

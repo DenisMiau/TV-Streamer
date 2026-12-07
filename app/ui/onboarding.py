@@ -77,11 +77,12 @@ class QuickSetupDialog(QDialog):
         card_lay.setContentsMargins(22, 20, 22, 20)
         card_lay.setSpacing(12)
 
-        self.stack = QStackedWidget()
+        self.stack = QStackedWidget(self._card)
         self.stack.addWidget(self._build_step_welcome())
         self.stack.addWidget(self._build_step_folders())
         self.stack.addWidget(self._build_step_tv())
         self.stack.addWidget(self._build_step_extras())
+        self._sync_tor_fields()
         card_lay.addWidget(self.stack, 1)
         root.addWidget(self._card, 1)
 
@@ -267,7 +268,7 @@ class QuickSetupDialog(QDialog):
         return page
 
     def _build_step_extras(self):
-        page = QWidget()
+        page = QWidget(self.stack)
         lay = QVBoxLayout(page)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(10)
@@ -354,7 +355,6 @@ class QuickSetupDialog(QDialog):
         fl_lay.addWidget(self.fl_note)
         lay.addWidget(fl_box)
         lay.addStretch()
-        self._sync_tor_fields()
         return page
 
     def _sync_tor_fields(self):

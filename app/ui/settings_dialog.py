@@ -80,11 +80,11 @@ class SettingsDialog(QDialog):
         outer = QVBoxLayout(self)
         outer.setSpacing(12)
 
-        scroll = QScrollArea()
+        scroll = QScrollArea(self)
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.NoFrame)
         scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }")
-        content = QWidget()
+        content = QWidget(scroll)
         root = QVBoxLayout(content)
         root.setContentsMargins(4, 4, 8, 4)
         root.setSpacing(12)
@@ -175,8 +175,6 @@ class SettingsDialog(QDialog):
         self.torznab_key_edit.setEchoMode(QLineEdit.Password)
         self.torznab_key_edit.setPlaceholderText(t("ph_torznab_key"))
         form.addRow(t("settings_torznab_key"), self.torznab_key_edit)
-
-        self._sync_provider_fields()
 
         dl_row_w = QWidget()
         dl_row = QHBoxLayout(dl_row_w)
@@ -293,6 +291,7 @@ class SettingsDialog(QDialog):
         root.addStretch()
         scroll.setWidget(content)
         outer.addWidget(scroll, 1)
+        self._sync_provider_fields()
 
         btns = QHBoxLayout()
         ver_lbl = QLabel(t("settings_version", ver=APP_VERSION))

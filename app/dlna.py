@@ -97,7 +97,7 @@ class Renderer:
         })
         try:
             with urllib.request.urlopen(req, timeout=timeout) as r:
-                resp = r.read()
+                resp = r.read(2 * 1024 * 1024)
         except urllib.error.HTTPError as e:
             detail = e.read()[:500].decode("utf-8", "replace")
             m = re.search(r"<errorDescription>(.*?)</errorDescription>", detail)
@@ -187,7 +187,7 @@ def parse_time(value):
 def describe(location, ip):
     location = _validate_lan_url(location)
     with urllib.request.urlopen(location, timeout=5) as r:
-        root = ET.fromstring(r.read())
+        root = ET.fromstring(r.read(2 * 1024 * 1024))
     base = location
     for el in root.iter():
         if _strip_ns(el.tag) == "URLBase" and el.text:
