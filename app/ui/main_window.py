@@ -24,7 +24,7 @@ from ..languages import language_name, matches_language
 from ..media_server import VIDEO_EXTENSIONS, MediaServer
 from ..web_server import WebRemoteServer
 from . import icons
-from .bug_report_dialog import BugReportDialog
+from .bug_report_dialog import BugReportDialog, pop_pending_crash
 from .filelist_dialog import FileListDialog, _TrackedSeriesDialog as TrackedSeriesDialog
 from .library_views import BackdropBanner, HistoryView, PosterGridView, _round_pixmap
 from .onboarding import QuickSetupDialog, QuickTourOverlay
@@ -258,6 +258,7 @@ class MainWindow(QMainWindow):
         QTimer.singleShot(100, self.refresh_tvs)
         QTimer.singleShot(500, self._sync_builtin_torrent_engine)
         QTimer.singleShot(650, self._maybe_run_onboarding)
+        QTimer.singleShot(1200, self._check_pending_crash)
         QTimer.singleShot(2500, self._run_auto_cleanup)
         QTimer.singleShot(4000, self._check_updates_auto)
         QTimer.singleShot(20000, self._check_tracked_series_bg)
@@ -495,7 +496,6 @@ class MainWindow(QMainWindow):
         self.tree.setContextMenuPolicy(Qt.CustomContextMenu)
         self.tree.customContextMenuRequested.connect(self._tree_context_menu)
         self.tree.itemSelectionChanged.connect(self._selection_changed)
-        self.tree.itemDoubleClicked.connect(lambda item, _: item.data(0, Qt.UserRole) and self.play_selected())
         self.tree.itemExpanded.connect(lambda item: self._on_folder_toggled(item, True))
         self.tree.itemCollapsed.connect(lambda item: self._on_folder_toggled(item, False))
         self.lib_stack.addWidget(self.tree)
@@ -530,7 +530,6 @@ class MainWindow(QMainWindow):
         qf.addLayout(qhdr)
         self.queue_list = QListWidget()
         self.queue_list.setMaximumHeight(110)
-        self.queue_list.itemDoubleClicked.connect(self._play_queue_item)
         qf.addWidget(self.queue_list)
         self.queue_frame.hide()
         lib_layout.addWidget(self.queue_frame)
@@ -1071,11 +1070,6 @@ class MainWindow(QMainWindow):
     def _maybe_run_onboarding(self):
         if self.settings.get("onboarding_done"):
             return
-        # Existing users who already configured folders or FileList skip first-run interruption
-        if self.settings.get("folders") or self.settings.get("fl_user"):
-            self.settings["onboarding_done"] = True
-            self.save_settings()
-            return
         self.open_quick_setup()
 
     def open_quick_setup(self):
@@ -1135,9 +1129,28 @@ class MainWindow(QMainWindow):
         overlay.finished.connect(lambda: setattr(self, "_tour_overlay", None))
         self._tour_overlay = overlay
 
-    def open_bug_report(self):
+    def open_bug_report(self, initial_title: str = "", initial_desc: str = ""):
         tv_name = getattr(self.current_renderer, "name", "") if self.current_renderer else ""
-        BugReportDialog(self.settings, self.lang, tv_name=tv_name, parent=self).exec()
+        BugReportDialog(
+            self.settings, self.lang, tv_name=tv_name,
+            initial_title=initial_title, initial_desc=initial_desc, parent=self,
+        ).exec()
+
+    def _check_pending_crash(self):
+        crash = pop_pending_crash()
+        if not crash:
+            return
+        summary = crash.get("summary") or "Unexpected error"
+        ans = QMessageBox.question(
+            self,
+            self.t("crash_prompt_title"),
+            self.t("crash_prompt_body", summary=summary),
+            QMessageBox.Yes | QMessageBox.No,
+            QMessageBox.Yes,
+        )
+        if ans == QMessageBox.Yes:
+            desc = f"Automatic crash report ({crash.get('thread', 'MainThread')}):\n\n```text\n{crash.get('traceback', '')}\n```"
+            self.open_bug_report(initial_title=f"Crash: {summary}", initial_desc=desc)
 
     # ------------------------------------------------------------ auto-update
     def _check_updates_auto(self):

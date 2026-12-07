@@ -469,6 +469,10 @@ STRINGS = {
         "bug_sending": "Sending report…",
         "bug_sent_ok": "Report sent! Thank you for helping improve TV Streamer.",
         "bug_send_failed": "Could not send directly ({msg}). Use 'Copy report' or 'Report on GitHub' instead.",
+        "crash_prompt_title": "TV Streamer closed unexpectedly",
+        "crash_prompt_body": "TV Streamer encountered an unexpected error last time:\n\n{summary}\n\nWould you like to send an anonymized crash report to help us fix it?",
+        "contact_btn": "Contact",
+        "contact_tip": "Send an email to {email}",
     },
     "ro": {
         "tv_label": "TV:",
@@ -933,6 +937,10 @@ STRINGS = {
         "bug_sending": "Se trimite raportul…",
         "bug_sent_ok": "Raport trimis cu succes! Mulțumim pentru ajutor!",
         "bug_send_failed": "Nu s-a putut trimite direct ({msg}). Poți folosi «Copiază raportul» sau «Raportează pe GitHub».",
+        "crash_prompt_title": "TV Streamer s-a închis neașteptat",
+        "crash_prompt_body": "TV Streamer a întâmpinat o eroare neașteptată data trecută:\n\n{summary}\n\nVrei să trimiți un raport de eroare anonimizat ca să putem rezolva problema?",
+        "contact_btn": "Contact",
+        "contact_tip": "Trimite un email la {email}",
     },
 }
 

@@ -2,6 +2,8 @@
 import io
 import json
 import sys
+import urllib.parse
+import webbrowser
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QPixmap
@@ -12,7 +14,7 @@ from PySide6.QtWidgets import (
 
 from .. import autostart, config, dlna, i18n, themes
 from ..languages import PREFERRED_CHOICES
-from ..version import APP_VERSION
+from ..version import APP_VERSION, CONTACT_EMAIL
 
 
 def make_qr_pixmap(url: str, scale: int = 5) -> QPixmap:
@@ -208,14 +210,18 @@ class SettingsDialog(QDialog):
         form.addRow(t("settings_auto_delete"), self.auto_del_combo)
         root.addLayout(form)
 
+        embed_box = QVBoxLayout()
+        embed_box.setContentsMargins(0, 0, 0, 0)
+        embed_box.setSpacing(2)
         self.embed_subs_check = QCheckBox(t("settings_embed_subs"))
         self.embed_subs_check.setChecked(bool(settings.get("embed_subtitles", False)))
         self.embed_subs_check.setToolTip(t("settings_embed_subs_tip"))
-        root.addWidget(self.embed_subs_check)
+        embed_box.addWidget(self.embed_subs_check)
         embed_hint = QLabel(t("settings_embed_subs_tip"))
         embed_hint.setWordWrap(True)
-        embed_hint.setStyleSheet("color: #8a909e; font-size: 8.6pt; padding-left: 22px; margin-top: -6px;")
-        root.addWidget(embed_hint)
+        embed_hint.setStyleSheet("color: #8a909e; font-size: 8.8pt; padding-left: 24px;")
+        embed_box.addWidget(embed_hint)
+        root.addLayout(embed_box)
 
         self.start_win_check = QCheckBox(t("settings_start_win"))
         self.start_win_check.setChecked(autostart.is_enabled() if sys.platform == "win32" else False)
@@ -297,6 +303,13 @@ class SettingsDialog(QDialog):
             bug_btn.setCursor(Qt.PointingHandCursor)
             bug_btn.clicked.connect(self._trigger_bug_report)
             btns.addWidget(bug_btn)
+        contact_btn = QPushButton(t("contact_btn"))
+        contact_btn.setCursor(Qt.PointingHandCursor)
+        contact_btn.setToolTip(t("contact_tip", email=CONTACT_EMAIL))
+        contact_btn.clicked.connect(
+            lambda: webbrowser.open(f"mailto:{CONTACT_EMAIL}?subject={urllib.parse.quote(f'TV Streamer v{APP_VERSION}')}")
+        )
+        btns.addWidget(contact_btn)
         btns.addStretch()
         cancel_btn = QPushButton(t("cancel"))
         cancel_btn.clicked.connect(self.reject)

@@ -603,7 +603,8 @@ class PosterGridView(QWidget):
         if entry.get("is_series"):
             self._on_card_click(entry)
         else:
-            self.item_activated.emit(entry["path"])
+            self.set_selected_path(entry["path"])
+            self.item_selected.emit(entry["path"])
 
     def _on_card_context(self, entry: dict, global_pos):
         if not entry.get("is_series"):
@@ -695,7 +696,6 @@ class PosterGridView(QWidget):
             if norm_sel and os.path.normcase(ep["path"]) == norm_sel:
                 card.set_selected(True)
             card.clicked.connect(self._on_ep_card_click)
-            card.double_clicked.connect(self.item_activated.emit)
             card.play_clicked.connect(self.item_activated.emit)
             card.context_requested.connect(self.item_context_menu.emit)
             row_item = QListWidgetItem(self.ep_list)
@@ -748,7 +748,6 @@ class HistoryView(QWidget):
 
         self.list_w = QListWidget()
         self.list_w.itemSelectionChanged.connect(self._on_sel)
-        self.list_w.itemDoubleClicked.connect(lambda it: it.data(Qt.UserRole) and self.play_requested.emit(it.data(Qt.UserRole)))
         root.addWidget(self.list_w, 1)
 
     def populate(self, settings: dict, lang: str, pretty_fn, fmt_fn, theme_id: str = "default"):

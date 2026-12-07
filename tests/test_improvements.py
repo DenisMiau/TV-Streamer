@@ -877,6 +877,25 @@ def test_bug_report_dialog_and_privacy():
         config.SETTINGS_FILE = orig_sf
         config._bundled_defaults_path = orig_bd
 
+    # Automatic crash capture & pop (sanitizes secrets/usernames and clears file after read)
+    from app.ui import bug_report_dialog as brd
+    orig_cf, orig_ff = brd.CRASH_REPORT_FILE, brd.FAULTHANDLER_FILE
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            brd.CRASH_REPORT_FILE = os.path.join(tmp, "pending_crash.json")
+            brd.FAULTHANDLER_FILE = os.path.join(tmp, "last_crash.txt")
+            try:
+                raise RuntimeError(r"Boom at C:\Users\denis\secret passkey=XYZ999")
+            except RuntimeError:
+                exc_t, exc_v, exc_tb = sys.exc_info()
+                brd.record_crash(exc_t, exc_v, exc_tb, thread_name="Worker-1")
+            popped = brd.pop_pending_crash()
+            assert popped and "RuntimeError" in popped["summary"] and "denis" not in popped["traceback"] and "XYZ999" not in popped["traceback"]
+            assert brd.pop_pending_crash() is None  # cleared after first read
+    finally:
+        brd.CRASH_REPORT_FILE = orig_cf
+        brd.FAULTHANDLER_FILE = orig_ff
+
 
 if __name__ == "__main__":
     test_lan_ip()

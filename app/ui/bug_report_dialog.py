@@ -5,6 +5,8 @@ import platform
 import re
 import sys
 import threading
+import time
+import traceback
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -24,6 +26,8 @@ from ..version import APP_VERSION, GITHUB_REPO
 _WIN_USER_RE = re.compile(r"([A-Za-z]:\\Users\\)[^\\/\s\"']+", re.IGNORECASE)
 _KEY_VAL_RE = re.compile(r"((?:passkey|api[_-]?key|token|password|secret)\s*[=:]\s*)[^\s,&\"'}]+", re.IGNORECASE)
 WEB3FORMS_URL = "https://api.web3forms.com/submit"
+CRASH_REPORT_FILE = os.path.join(config.DATA_DIR, "pending_crash.json")
+FAULTHANDLER_FILE = os.path.join(config.DATA_DIR, "last_crash.txt")
 
 
 def sanitize_log_text(text: str) -> str:
@@ -32,6 +36,64 @@ def sanitize_log_text(text: str) -> str:
     s = _KEY_VAL_RE.sub(r"\1<redacted>", s)
     s = _WIN_USER_RE.sub(r"\1<user>", s)
     return s
+
+
+def record_crash(exc_type, exc_value, exc_tb, thread_name: str = "MainThread") -> str:
+    """Persist an anonymized crash report to disk so the user is prompted to send it on next launch."""
+    try:
+        os.makedirs(config.DATA_DIR, exist_ok=True)
+        tb_txt = "".join(traceback.format_exception(exc_type, exc_value, exc_tb))
+        summary = f"{getattr(exc_type, '__name__', 'Error')}: {exc_value}"
+        payload = {
+            "ts": int(time.time()),
+            "version": APP_VERSION,
+            "thread": str(thread_name or "MainThread"),
+            "summary": sanitize_log_text(summary)[:140],
+            "traceback": sanitize_log_text(tb_txt)[-3500:],
+        }
+        tmp = f"{CRASH_REPORT_FILE}.{os.getpid()}.tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(payload, fh, indent=2, ensure_ascii=False)
+        os.replace(tmp, CRASH_REPORT_FILE)
+        return CRASH_REPORT_FILE
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def pop_pending_crash() -> dict | None:
+    """Return and clear any pending crash report from the previous session."""
+    if os.path.isfile(CRASH_REPORT_FILE):
+        try:
+            with open(CRASH_REPORT_FILE, encoding="utf-8") as fh:
+                data = json.load(fh)
+        except (OSError, ValueError):
+            data = None
+        try:
+            os.remove(CRASH_REPORT_FILE)
+        except OSError:
+            pass
+        if isinstance(data, dict) and data.get("traceback"):
+            return data
+
+    # Also check native C++/Qt faulthandler crash log (if non-empty)
+    if os.path.isfile(FAULTHANDLER_FILE):
+        try:
+            with open(FAULTHANDLER_FILE, encoding="utf-8", errors="replace") as fh:
+                raw = fh.read().strip()
+        except OSError:
+            raw = ""
+        if raw:
+            try:
+                open(FAULTHANDLER_FILE, "w", encoding="utf-8").close()
+            except OSError:
+                pass
+            return {
+                "version": APP_VERSION,
+                "thread": "Native",
+                "summary": "Unexpected native crash (faulthandler)",
+                "traceback": sanitize_log_text(raw)[-3500:],
+            }
+    return None
 
 
 def collect_diagnostics(settings: dict, tv_name: str = "", include_logs: bool = True, max_log_lines: int = 25) -> str:
@@ -137,7 +199,7 @@ class BugReportDialog(QDialog):
 
     _send_done = Signal(bool, str)
 
-    def __init__(self, settings: dict, lang: str, tv_name: str = "", parent=None):
+    def __init__(self, settings: dict, lang: str, tv_name: str = "", initial_title: str = "", initial_desc: str = "", parent=None):
         super().__init__(parent)
         self._settings = settings
         self.lang = lang
@@ -184,6 +246,13 @@ class BugReportDialog(QDialog):
         root.addWidget(desc_lbl)
         self.desc_edit = QPlainTextEdit()
         self.desc_edit.setPlaceholderText(t("bug_desc_ph"))
+        if initial_title:
+            self.title_edit.setText(initial_title)
+        if initial_desc:
+            self.desc_edit.setPlainText(initial_desc)
+            other_idx = self.cat_combo.findData("bug_cat_other")
+            if other_idx >= 0:
+                self.cat_combo.setCurrentIndex(other_idx)
         root.addWidget(self.desc_edit, 1)
 
         self.diag_chk = QCheckBox(t("bug_diag_chk"))

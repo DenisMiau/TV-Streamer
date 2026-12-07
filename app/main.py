@@ -1,13 +1,55 @@
 """Entry point: python -m app.main"""
+import faulthandler
 import logging
 from logging.handlers import RotatingFileHandler
 import os
 import sys
+import threading
 
 from PySide6.QtWidgets import QApplication
 
 from . import config, themes
+from .ui.bug_report_dialog import FAULTHANDLER_FILE, record_crash
 from .ui.main_window import MainWindow
+
+_FAULT_FH = None
+
+
+def _install_crash_hooks():
+    global _FAULT_FH
+    log = logging.getLogger("crash")
+    orig_sys_hook = sys.excepthook
+
+    def _sys_hook(exc_type, exc_value, exc_tb):
+        if issubclass(exc_type, KeyboardInterrupt):
+            orig_sys_hook(exc_type, exc_value, exc_tb)
+            return
+        log.critical("Unhandled exception", exc_info=(exc_type, exc_value, exc_tb))
+        record_crash(exc_type, exc_value, exc_tb, thread_name="MainThread")
+        orig_sys_hook(exc_type, exc_value, exc_tb)
+
+    sys.excepthook = _sys_hook
+
+    if hasattr(threading, "excepthook"):
+        orig_thr_hook = threading.excepthook
+
+        def _thr_hook(args):
+            if issubclass(args.exc_type, SystemExit):
+                return
+            tname = getattr(args.thread, "name", "BackgroundThread")
+            log.critical("Unhandled thread exception (%s)", tname, exc_info=(args.exc_type, args.exc_value, args.exc_traceback))
+            record_crash(args.exc_type, args.exc_value, args.exc_traceback, thread_name=tname)
+            orig_thr_hook(args)
+
+        threading.excepthook = _thr_hook
+
+    try:
+        # Preserve any previous non-empty native crash file until MainWindow reads it
+        if not (os.path.isfile(FAULTHANDLER_FILE) and os.path.getsize(FAULTHANDLER_FILE) > 0):
+            _FAULT_FH = open(FAULTHANDLER_FILE, "w", encoding="utf-8")
+            faulthandler.enable(file=_FAULT_FH, all_threads=False)
+    except OSError:
+        pass
 
 
 def main():
@@ -25,6 +67,7 @@ def main():
             logging.StreamHandler(),
         ],
     )
+    _install_crash_hooks()
     app = QApplication(sys.argv)
     app.setApplicationName(config.APP_NAME)
     app.setStyle("Fusion")
