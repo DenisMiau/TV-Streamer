@@ -235,6 +235,7 @@ class MainWindow(QMainWindow):
         self._quick_setup_dlg = None
         self._tour_overlay = None
         self._auto_sub_tried = set()
+        self._embedded_pages = {}
 
         self.watcher = QFileSystemWatcher(self)
         self.rescan_timer = QTimer(self, singleShot=True, interval=1500, timeout=self._populate_library)
@@ -899,18 +900,47 @@ class MainWindow(QMainWindow):
         self.mute_btn.setIcon(icons.icon("mute" if self.mute_btn.isChecked() else "volume", fg, 16))
         self.backdrop_banner.set_theme_color(c["card"])
 
-    def _switch_page(self, page: str):
-        is_hist = (page == "history")
-        self.main_stack.setCurrentIndex(1 if is_hist else 0)
-        for btn, act in ((self.nav_lib_btn, not is_hist), (self.nav_hist_btn, is_hist)):
-            btn.setProperty("active", act)
+    def _set_active_nav(self, active_key: str):
+        mapping = (
+            ("library", self.nav_lib_btn),
+            ("popular", self.popular_btn),
+            ("search", self.fl_btn),
+            ("tracked", self.nav_tracked_btn),
+            ("watchlist", self.nav_watchlist_btn),
+            ("iptv", self.nav_iptv_btn),
+            ("history", self.nav_hist_btn),
+        )
+        for key, btn in mapping:
+            btn.setProperty("active", key == active_key)
             btn.style().unpolish(btn)
             btn.style().polish(btn)
-        if is_hist:
+
+    def _reset_embedded_pages(self):
+        cur = self.main_stack.currentWidget()
+        was_embedded = cur in self._embedded_pages.values()
+        for w in list(self._embedded_pages.values()):
+            w._closed = True
+            self.main_stack.removeWidget(w)
+            w.deleteLater()
+        self._embedded_pages.clear()
+        if was_embedded:
+            self._switch_page("library")
+
+    def _switch_page(self, page: str):
+        if page == "history":
+            self.main_stack.setCurrentWidget(self.history_view)
+            self._set_active_nav("history")
             self.history_view.populate(
                 self.settings, self.lang, pretty_name, fmt,
                 theme_id=self.settings.get("ui_theme", "default"),
             )
+            return
+        if page in self._embedded_pages:
+            self.main_stack.setCurrentWidget(self._embedded_pages[page])
+            self._set_active_nav(page)
+            return
+        self.main_stack.setCurrentWidget(self.splitter)
+        self._set_active_nav("library")
 
     def _set_kind_filter(self, kind: str):
         self._kind_filter = kind
@@ -1043,20 +1073,34 @@ class MainWindow(QMainWindow):
             self.nav_watchlist_btn.setText(f"  {base}")
 
     def open_watchlist(self):
-        WatchlistDialog(
-            self.settings, self.lang,
-            on_search_filelist=self.open_filelist_search,
-            on_changed=self._update_watchlist_nav_label,
-            parent=self,
-        ).exec()
+        w = self._embedded_pages.get("watchlist")
+        if w is None:
+            w = WatchlistDialog(
+                self.settings, self.lang,
+                on_search_filelist=self.open_filelist_search,
+                on_changed=self._update_watchlist_nav_label,
+                parent=self.main_stack,
+                embedded=True,
+            )
+            self._embedded_pages["watchlist"] = w
+            self.main_stack.addWidget(w)
+        else:
+            w.refresh()
+        self._switch_page("watchlist")
         self._update_watchlist_nav_label()
 
     def open_live_tv(self):
-        LiveTVDialog(
-            self.settings, self.lang,
-            on_play_tv=self.play_live_stream,
-            parent=self,
-        ).exec()
+        w = self._embedded_pages.get("iptv")
+        if w is None:
+            w = LiveTVDialog(
+                self.settings, self.lang,
+                on_play_tv=self.play_live_stream,
+                parent=self.main_stack,
+                embedded=True,
+            )
+            self._embedded_pages["iptv"] = w
+            self.main_stack.addWidget(w)
+        self._switch_page("iptv")
 
     def play_live_stream(self, stream_url: str, title: str):
         r = self.current_renderer
@@ -1168,12 +1212,19 @@ class MainWindow(QMainWindow):
             self.resume_check.setText(self.t("resume_from", time=fmt(pos)))
 
     def open_tracked_series(self):
-        dlg = TrackedSeriesDialog(
-            self.settings, self.lang,
-            on_check_now=self._check_tracked_series_bg,
-            parent=self,
-        )
-        dlg.exec()
+        w = self._embedded_pages.get("tracked")
+        if w is None:
+            w = TrackedSeriesDialog(
+                self.settings, self.lang,
+                on_check_now=self._check_tracked_series_bg,
+                parent=self.main_stack,
+                embedded=True,
+            )
+            self._embedded_pages["tracked"] = w
+            self.main_stack.addWidget(w)
+        else:
+            w.refresh()
+        self._switch_page("tracked")
         self._update_tracked_nav_label()
 
     def open_settings(self):
@@ -1200,6 +1251,7 @@ class MainWindow(QMainWindow):
         if app is not None:
             themes.apply_theme(app, vals.get("ui_theme", "default"))
         self._refresh_icons()
+        self._reset_embedded_pages()
         self.fl_btn.setToolTip(filelist.provider_label(self.settings))
         self.search_sub_btn.setToolTip(opensubtitles.provider_label(self.settings))
         self.save_settings()
@@ -1868,11 +1920,32 @@ class MainWindow(QMainWindow):
             self.open_settings()
             if not filelist.is_configured(self.settings):
                 return
-        FileListDialog(self.settings, self.lang, parent=self, initial_query=initial_query).exec()
+        w = self._embedded_pages.get("search")
+        if w is None:
+            w = FileListDialog(
+                self.settings, self.lang, parent=self.main_stack,
+                initial_query=initial_query, embedded=True,
+            )
+            self._embedded_pages["search"] = w
+            self.main_stack.addWidget(w)
+        elif initial_query:
+            w.search_for(initial_query)
+        self._switch_page("search")
         self._update_tracked_nav_label()
 
     def open_popular_dialog(self):
-        PopularDialog(self.settings, self.lang, on_search_filelist=self.open_filelist_search, parent=self).exec()
+        w = self._embedded_pages.get("popular")
+        if w is None:
+            w = PopularDialog(
+                self.settings, self.lang,
+                on_search_filelist=self.open_filelist_search,
+                parent=self.main_stack,
+                embedded=True,
+                on_watchlist_changed=self._update_watchlist_nav_label,
+            )
+            self._embedded_pages["popular"] = w
+            self.main_stack.addWidget(w)
+        self._switch_page("popular")
         self._update_watchlist_nav_label()
 
     # ------------------------------------------------------------ library
@@ -3500,6 +3573,8 @@ class MainWindow(QMainWindow):
         ):
             if tmr is not None:
                 tmr.stop()
+        for w in self._embedded_pages.values():
+            w._closed = True
         power.set_keep_awake(False)
         self.bandwidth.set_streaming(False, self.settings, immediate=True)
         torrent_engine.get_engine().stop()

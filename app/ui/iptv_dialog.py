@@ -37,11 +37,12 @@ class _Job(QRunnable):
 class LiveTVDialog(QDialog):
     """Browse M3U/M3U8 IPTV playlists and stream live channels to Smart TV or PC."""
 
-    def __init__(self, settings, lang, on_play_tv, parent=None):
+    def __init__(self, settings, lang, on_play_tv, parent=None, embedded: bool = False):
         super().__init__(parent)
         self.settings = settings
         self.lang = lang
         self.on_play_tv = on_play_tv
+        self._embedded = embedded
         self.pool = QThreadPool.globalInstance()
         self._jobs = set()
         self._closed = False
@@ -50,9 +51,14 @@ class LiveTVDialog(QDialog):
         self.t = lambda k, **kw: i18n.tr(self.lang, k, **kw)
 
         self.setWindowTitle(self.t("iptv_title"))
-        self.resize(900, 620)
+        if embedded:
+            self.setWindowFlags(Qt.Widget)
+        else:
+            self.resize(900, 620)
 
         root = QVBoxLayout(self)
+        if embedded:
+            root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(10)
 
         # Row 1: Playlist selector + Add/Direct/Delete/Refresh
@@ -120,6 +126,7 @@ class LiveTVDialog(QDialog):
         bottom.addWidget(self.status_lbl, 1)
         close_btn = QPushButton(self.t("close"))
         close_btn.clicked.connect(self.accept)
+        close_btn.setVisible(not embedded)
         bottom.addWidget(close_btn)
         root.addLayout(bottom)
 

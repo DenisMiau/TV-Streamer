@@ -174,11 +174,13 @@ class _PopularCard(QFrame):
 
 
 class PopularDialog(QDialog):
-    def __init__(self, settings, lang, on_search_filelist, parent=None):
+    def __init__(self, settings, lang, on_search_filelist, parent=None, embedded: bool = False, on_watchlist_changed=None):
         super().__init__(parent)
         self.settings = settings
         self.lang = lang
         self.on_search_filelist = on_search_filelist
+        self.on_watchlist_changed = on_watchlist_changed
+        self._embedded = embedded
         self.pool = QThreadPool.globalInstance()
         self._jobs = set()
         self._closed = False
@@ -189,13 +191,18 @@ class PopularDialog(QDialog):
         self.t = t
 
         self.setWindowTitle(t("popular_title"))
-        sz = (settings.get("dialog_sizes") or {}).get("popular")
-        if isinstance(sz, list) and len(sz) == 2 and sz[0] >= 480 and sz[1] >= 360:
-            self.resize(int(sz[0]), int(sz[1]))
+        if embedded:
+            self.setWindowFlags(Qt.Widget)
         else:
-            self.resize(1180, 760)
+            sz = (settings.get("dialog_sizes") or {}).get("popular")
+            if isinstance(sz, list) and len(sz) == 2 and sz[0] >= 480 and sz[1] >= 360:
+                self.resize(int(sz[0]), int(sz[1]))
+            else:
+                self.resize(1180, 760)
 
         root = QVBoxLayout(self)
+        if embedded:
+            root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(10)
 
         bar = QHBoxLayout()
@@ -272,6 +279,7 @@ class PopularDialog(QDialog):
         bottom.addSpacing(12)
         close_btn = QPushButton(t("close"))
         close_btn.clicked.connect(self.accept)
+        close_btn.setVisible(not embedded)
         bottom.addWidget(close_btn)
         root.addLayout(bottom)
 
@@ -280,7 +288,7 @@ class PopularDialog(QDialog):
     def _mark_closed(self):
         self._closed = True
         self._gen += 1
-        if self.width() >= 480 and self.height() >= 360:
+        if not self._embedded and self.width() >= 480 and self.height() >= 360:
             self.settings.setdefault("dialog_sizes", {})["popular"] = [self.width(), self.height()]
             try:
                 config.save_settings(self.settings)
@@ -546,17 +554,20 @@ class PopularDialog(QDialog):
             config.save_settings(self.settings)
         except OSError:
             pass
+        if self.on_watchlist_changed:
+            self.on_watchlist_changed()
 
 
 class WatchlistDialog(QDialog):
     """Saved 'Want to Watch' titles with automatic availability check on the active tracker."""
 
-    def __init__(self, settings, lang, on_search_filelist, on_changed=None, parent=None):
+    def __init__(self, settings, lang, on_search_filelist, on_changed=None, parent=None, embedded: bool = False):
         super().__init__(parent)
         self.settings = settings
         self.lang = lang
         self.on_search_filelist = on_search_filelist
         self.on_changed = on_changed
+        self._embedded = embedded
         self.pool = QThreadPool.globalInstance()
         self._jobs = set()
         self._closed = False
@@ -565,9 +576,14 @@ class WatchlistDialog(QDialog):
         self._prov_label = filelist.provider_label(settings)
 
         self.setWindowTitle(self.t("wl_title"))
-        self.resize(820, 560)
+        if embedded:
+            self.setWindowFlags(Qt.Widget)
+        else:
+            self.resize(820, 560)
 
         root = QVBoxLayout(self)
+        if embedded:
+            root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(10)
 
         c = themes.theme_tokens(settings.get("ui_theme", "default"))
@@ -592,9 +608,13 @@ class WatchlistDialog(QDialog):
 
         close_btn = QPushButton(self.t("close"))
         close_btn.clicked.connect(self.accept)
+        close_btn.setVisible(not embedded)
         bottom.addWidget(close_btn)
         root.addLayout(bottom)
 
+        self._render()
+
+    def refresh(self):
         self._render()
 
     def _render(self):

@@ -55,19 +55,25 @@ def _save_dialog_size(dlg, settings: dict, key: str):
 class _TrackedSeriesDialog(QDialog):
     """Manage tracked TV series (auto-check FileList for new episodes)."""
 
-    def __init__(self, settings: dict, lang: str, on_check_now, parent=None):
+    def __init__(self, settings: dict, lang: str, on_check_now, parent=None, embedded: bool = False):
         super().__init__(parent)
         self.settings = settings
         self.lang = lang
         self.on_check_now = on_check_now
+        self._embedded = embedded
         self._closed = False
         self.finished.connect(self._on_finished)
         t = lambda k, **kw: i18n.tr(lang, k, **kw)
         self.t = t
         self.setWindowTitle(t("fl_tracked_title"))
-        _restore_dialog_size(self, settings, "tracked_series", 680, 460)
+        if embedded:
+            self.setWindowFlags(Qt.Widget)
+        else:
+            _restore_dialog_size(self, settings, "tracked_series", 680, 460)
 
         root = QVBoxLayout(self)
+        if embedded:
+            root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(10)
         self.list_w = QListWidget()
         self.list_w.itemDoubleClicked.connect(lambda _: self._toggle_auto())
@@ -86,8 +92,12 @@ class _TrackedSeriesDialog(QDialog):
         btns.addStretch()
         close_btn = QPushButton(t("close"))
         close_btn.clicked.connect(self.accept)
+        close_btn.setVisible(not embedded)
         btns.addWidget(close_btn)
         root.addLayout(btns)
+        self._reload()
+
+    def refresh(self):
         self._reload()
 
     def _reload(self):
@@ -537,10 +547,11 @@ class _TorrentCard(QFrame):
 
 
 class FileListDialog(QDialog):
-    def __init__(self, settings, lang, parent=None, initial_query=""):
+    def __init__(self, settings, lang, parent=None, initial_query="", embedded: bool = False):
         super().__init__(parent)
         self.settings = settings
         self.lang = lang
+        self._embedded = embedded
         self.pool = QThreadPool.globalInstance()
         self._jobs = set()
         self._closed = False
@@ -554,9 +565,14 @@ class FileListDialog(QDialog):
 
         self._prov_label = filelist.provider_label(settings)
         self.setWindowTitle(t("tor_title_prov", prov=self._prov_label))
-        _restore_dialog_size(self, settings, "filelist", 1180, 760)
+        if embedded:
+            self.setWindowFlags(Qt.Widget)
+        else:
+            _restore_dialog_size(self, settings, "filelist", 1180, 760)
 
         root = QVBoxLayout(self)
+        if embedded:
+            root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(10)
 
         bar = QHBoxLayout()
@@ -649,6 +665,7 @@ class FileListDialog(QDialog):
         bottom.addSpacing(12)
         close_btn = QPushButton(t("close"))
         close_btn.clicked.connect(self.reject)
+        close_btn.setVisible(not embedded)
         bottom.addWidget(close_btn)
         root.addLayout(bottom)
 
@@ -658,10 +675,16 @@ class FileListDialog(QDialog):
         else:
             QTimer.singleShot(50, lambda: self._do_search(mode="latest"))
 
+    def search_for(self, query: str):
+        q = (query or "").strip()
+        self.query_edit.setText(q)
+        self._do_search(mode="search" if q else "latest")
+
     def _mark_closed(self):
         self._closed = True
         self._search_gen += 1
-        _save_dialog_size(self, self.settings, "filelist")
+        if not self._embedded:
+            _save_dialog_size(self, self.settings, "filelist")
 
     def _run(self, fn, *args, done=None, failed=None):
         job = _Job(fn, *args)

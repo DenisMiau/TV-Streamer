@@ -1025,7 +1025,8 @@ javascript:alert(1)
     # LiveTVDialog offscreen UI test
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     QApplication.instance() or QApplication([])
-    dlg = LiveTVDialog(dict(config.DEFAULTS), "ro", on_play_tv=lambda u, n: None)
+    dlg = LiveTVDialog(dict(config.DEFAULTS), "ro", on_play_tv=lambda u, n: None, embedded=True)
+    assert dlg._embedded is True
     dlg._channels = ch
     dlg._render_channels()
     assert dlg.list_widget.count() == 2
