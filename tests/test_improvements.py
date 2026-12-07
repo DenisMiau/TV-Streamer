@@ -1008,9 +1008,12 @@ javascript:alert(1)
         assert len(loaded) == 2
 
     # MediaServer live endpoint HEAD check + timeshift offset indexing & TS sync alignment
+    from app import transcoder
     from app.media_server import _align_ts_offset
+    orig_ff = transcoder.ffmpeg_path
     ms = MediaServer(port=0)
     try:
+        transcoder.ffmpeg_path = lambda: "ffmpeg"
         entry = ms.publish_live("https://example.com/live/digi24.m3u8", "Digi 24 HD")
         live_url, didl = ms.didl_live(entry, "127.0.0.1")
         assert live_url.endswith(f"/live/{entry.token}.ts")
@@ -1034,6 +1037,7 @@ javascript:alert(1)
         ms.stop_live()
         assert not os.path.exists(entry.file_path)
     finally:
+        transcoder.ffmpeg_path = orig_ff
         ms.shutdown()
 
     # LiveTVDialog offscreen UI test
