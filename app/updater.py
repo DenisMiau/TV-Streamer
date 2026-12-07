@@ -288,6 +288,8 @@ def apply_patch_and_restart(patch_zip_path: str) -> None:
     pid = os.getpid()
     exe_path = os.path.join(app_dir, "TV Streamer.exe")
     bat_path = os.path.join(upd_dir, "apply_patch.cmd")
+    stage_clean = stage_real.rstrip("\\/")
+    app_clean = app_dir.rstrip("\\/")
     script = (
         "@echo off\r\n"
         "setlocal\r\n"
@@ -296,14 +298,14 @@ def apply_patch_and_restart(patch_zip_path: str) -> None:
         f"tasklist /FI \"PID eq {pid}\" 2>NUL | find /I \"{pid}\" >NUL\r\n"
         "if not errorlevel 1 (\r\n"
         "  set /a tries+=1\r\n"
-        "  if %tries% LSS 30 (\r\n"
-        "    ping -n 1 -w 400 127.0.0.1 >NUL\r\n"
+        "  if %tries% LSS 20 (\r\n"
+        "    ping -n 2 127.0.0.1 >NUL\r\n"
         "    goto waitloop\r\n"
         "  )\r\n"
         ")\r\n"
-        f"xcopy /Y /E /I /Q \"{stage_real}\\*\" \"{app_dir}\\\" >NUL\r\n"
+        f"robocopy \"{stage_clean}\" \"{app_clean}\" /E /IS /IT /R:15 /W:1 /NFL /NDL /NJH /NJS /NC /NS >NUL\r\n"
         f"start \"\" \"{exe_path}\"\r\n"
-        f"rmdir /S /Q \"{stage_real}\" 2>NUL\r\n"
+        f"rmdir /S /Q \"{stage_clean}\" 2>NUL\r\n"
         "del \"%~f0\" 2>NUL\r\n"
     )
     with open(bat_path, "w", encoding="utf-8") as fh:
