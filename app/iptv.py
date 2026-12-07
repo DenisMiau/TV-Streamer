@@ -7,7 +7,13 @@ import urllib.request
 PRESET_PLAYLISTS = [
     ("🇷🇴 Canale RO (Free / FTA)", "https://iptv-org.github.io/iptv/countries/ro.m3u"),
     ("⚽ Sport Free (iptv-org)", "https://iptv-org.github.io/iptv/categories/sports.m3u"),
-    ("🌍 International Free TV (EN)", "https://iptv-org.github.io/iptv/languages/eng.m3u"),
+    ("🎬 Filme (iptv-org)", "https://iptv-org.github.io/iptv/categories/movies.m3u"),
+    ("🎵 Muzică (iptv-org)", "https://iptv-org.github.io/iptv/categories/music.m3u"),
+    ("🌍 Documentare (iptv-org)", "https://iptv-org.github.io/iptv/categories/documentary.m3u"),
+    ("🧸 Copii / Desene (iptv-org)", "https://iptv-org.github.io/iptv/categories/kids.m3u"),
+    ("📰 Știri (iptv-org)", "https://iptv-org.github.io/iptv/categories/news.m3u"),
+    ("🇬🇧 International Free TV (EN)", "https://iptv-org.github.io/iptv/languages/eng.m3u"),
+    ("🌐 Toate canalele publice (Global)", "https://iptv-org.github.io/iptv/index.m3u"),
 ]
 
 _MAX_PLAYLIST_BYTES = 10 * 1024 * 1024
