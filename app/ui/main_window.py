@@ -3116,15 +3116,17 @@ class MainWindow(QMainWindow):
             sub = self.sub_combo.currentData() or ("none",)
             ext_srt = sub[1] if sub[0] == "external" and len(sub) > 1 and os.path.isfile(sub[1]) else ""
         try:
+            norm_path = os.path.normpath(os.path.abspath(path))
             if vlc:
-                cmd = [vlc, path]
+                cmd = [vlc, "--started-from-file"]
                 if ext_srt:
-                    cmd.append(f"--sub-file={ext_srt}")
+                    cmd.append(f"--sub-file={os.path.normpath(os.path.abspath(ext_srt))}")
+                cmd.append(norm_path)
                 subprocess.Popen(cmd, close_fds=True)
             elif os.name == "nt":
-                os.startfile(path)
+                os.startfile(norm_path)
             else:
-                webbrowser.open(path)
+                webbrowser.open(norm_path)
         except Exception as e:  # noqa: BLE001
             self.status(self.t("status_error", msg=e), error=True)
 
