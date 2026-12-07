@@ -19,7 +19,7 @@ from PySide6.QtWidgets import (
     QToolButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
-from .. import autostart, config, dlna, filelist, i18n, mkv, opensubtitles, power, subtitles, themes, tmdb, torrent_engine, transcoder, updater
+from .. import autostart, config, dlna, filelist, i18n, iptv, mkv, opensubtitles, power, subtitles, themes, tmdb, torrent_engine, transcoder, updater
 from ..version import APP_VERSION
 from ..bandwidth import BandwidthManager, expected_torrent_file_sizes, open_torrent_file, written_bytes_on_disk
 from ..languages import language_name, matches_language
@@ -1149,6 +1149,20 @@ class MainWindow(QMainWindow):
             return
         if not transcoder.ffmpeg_path():
             QMessageBox.warning(self, config.APP_NAME, self.t("iptv_no_ffmpeg"))
+            return
+        if iptv.needs_ytdlp(stream_url):
+            self.status(f"⏳ {title}…")
+            self.run(
+                iptv.resolve_stream_url, stream_url,
+                done=lambda resolved: self._start_live_resolved(resolved, title),
+                failed=lambda msg: self.status(msg, error=True),
+            )
+            return
+        self._start_live_resolved(stream_url, title)
+
+    def _start_live_resolved(self, stream_url: str, title: str):
+        r = self.current_renderer
+        if not r:
             return
         entry = self.server.publish_live(stream_url, title)
         local_ip = dlna.local_ip_towards(r.ip)

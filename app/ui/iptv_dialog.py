@@ -47,6 +47,7 @@ class LiveTVDialog(QDialog):
         self._jobs = set()
         self._closed = False
         self._channels = []
+        self._epg_now = {}
         self.finished.connect(lambda: setattr(self, "_closed", True))
         self.t = lambda k, **kw: i18n.tr(self.lang, k, **kw)
 
@@ -223,13 +224,15 @@ class LiveTVDialog(QDialog):
         src = d[1]
         self.refresh_btn.setEnabled(False)
         self.status_lbl.setText(self.t("iptv_loading"))
-        job = _Job(iptv.load_playlist, src)
+        self._epg_now = {}
+        job = _Job(iptv.load_playlist_with_epg, src)
         self._jobs.add(job)
         cleanup = lambda *_: self._jobs.discard(job)
 
-        def done(channels):
+        def done(res):
             if self._closed:
                 return
+            channels, epg_url = res
             self.refresh_btn.setEnabled(True)
             self._channels = channels or []
             groups = sorted({c.get("group") or "General" for c in self._channels})
@@ -240,6 +243,20 @@ class LiveTVDialog(QDialog):
                 self.group_combo.addItem(g, g)
             self.group_combo.blockSignals(False)
             self._render_channels()
+            if epg_url:
+                ejob = _Job(iptv.fetch_epg_now, epg_url)
+                self._jobs.add(ejob)
+                eclean = lambda *_: self._jobs.discard(ejob)
+
+                def on_epg(epg_map):
+                    if not self._closed and epg_map:
+                        self._epg_now = epg_map
+                        self._render_channels()
+
+                ejob.sig.done.connect(on_epg, Qt.QueuedConnection)
+                ejob.sig.done.connect(eclean, Qt.QueuedConnection)
+                ejob.sig.failed.connect(eclean, Qt.QueuedConnection)
+                self.pool.start(ejob)
 
         def failed(msg):
             if self._closed:
@@ -296,13 +313,24 @@ class LiveTVDialog(QDialog):
             fav_b.clicked.connect(lambda _=False, u=ch["url"]: self._toggle_fav(u))
             row.addWidget(fav_b)
 
+            name_col = QVBoxLayout()
+            name_col.setContentsMargins(0, 0, 0, 0)
+            name_col.setSpacing(1)
             name_lbl = QLabel(ch["name"])
             nf = QFont()
             nf.setPointSize(10)
             nf.setBold(True)
             name_lbl.setFont(nf)
             name_lbl.setStyleSheet(f"color: {c['text']};")
-            row.addWidget(name_lbl, 1)
+            name_col.addWidget(name_lbl)
+
+            tid = (ch.get("tvg_id") or "").strip().lower()
+            epg_info = self._epg_now.get(tid) or self._epg_now.get(ch["name"].strip().lower())
+            if epg_info:
+                epg_lbl = QLabel(f"🔴 {epg_info['title']} ({epg_info['start']}–{epg_info['stop']})")
+                epg_lbl.setStyleSheet(f"color: {c['muted']}; font-size: 8.2pt;")
+                name_col.addWidget(epg_lbl)
+            row.addLayout(name_col, 1)
 
             grp_lbl = QLabel(ch.get("group") or "General")
             grp_lbl.setStyleSheet(f"color: {c['muted']}; font-size: 8.5pt; padding: 0 6px;")
@@ -320,7 +348,7 @@ class LiveTVDialog(QDialog):
             row.addWidget(pc_btn)
 
             li = QListWidgetItem(self.list_widget)
-            li.setSizeHint(QSize(0, 48))
+            li.setSizeHint(QSize(0, 56 if epg_info else 48))
             self.list_widget.addItem(li)
             self.list_widget.setItemWidget(li, frame)
 

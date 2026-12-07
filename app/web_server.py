@@ -282,6 +282,7 @@ HTML_PAGE = """<!doctype html>
     <button class="active" id="navHome" onclick="setPage('home')">📺 Home</button>
     <button id="navSearch" class="hidden" onclick="setPage('search')">🔍 Search</button>
     <button id="navPopular" onclick="setPage('popular')">🔥 Popular</button>
+    <button id="navWatchlist" onclick="setPage('watchlist')">🔖 Watchlist</button>
     <button id="navIptv" onclick="setPage('iptv')">📺 Live TV</button>
   </div>
 
@@ -428,6 +429,16 @@ HTML_PAGE = """<!doctype html>
     </div>
     <input type="text" id="iptvFilter" placeholder="Search channels…" oninput="renderIptv()">
     <div class="list" id="iptvList"></div>
+  </div>
+  </div>
+
+  <div id="pageWatchlist" class="hidden">
+  <div class="card">
+    <div class="row" style="justify-content:space-between;margin-bottom:10px;">
+      <h2 id="hdrWl" style="margin:0;">Watchlist</h2>
+      <button class="sm" id="btnWlCheck" onclick="checkWatchlistNow()">Check now</button>
+    </div>
+    <div class="list" id="wlList"></div>
   </div>
   </div>
 
@@ -585,6 +596,7 @@ const I18N = {
     loading_sys: 'Loading system status…', server_ok: 'Server OK', free: 'free',
     wl_add: '+ Watchlist', wl_added: '✓ Watchlist',
     nav_iptv: 'Live TV', iptv_hdr: 'Live TV', iptv_search_ph: 'Search channels…', iptv_loading: 'Loading channels…', iptv_empty: 'No channels found', profile_default: 'Default', surprise_empty: 'No unwatched videos',
+    nav_wl: 'Watchlist', wl_hdr: 'Watchlist', wl_check: 'Check now', wl_empty: 'Your watchlist is empty.', wl_avail: 'Available!', wl_wait: 'Waiting…', wl_remove: 'Remove',
     states: {
       PLAYING: 'Playing', PAUSED_PLAYBACK: 'Paused', STOPPED: 'Stopped',
       TRANSITIONING: 'Loading…', NO_MEDIA_PRESENT: 'Idle', NO_TV: 'No TV'
@@ -625,6 +637,7 @@ const I18N = {
     loading_sys: 'Se încarcă starea sistemului…', server_ok: 'Server OK', free: 'liber',
     wl_add: '+ De văzut', wl_added: '✓ De văzut',
     nav_iptv: 'Live TV', iptv_hdr: 'Live TV', iptv_search_ph: 'Caută canale…', iptv_loading: 'Se încarcă canalele…', iptv_empty: 'Niciun canal găsit', profile_default: 'Principal', surprise_empty: 'Nu sunt filme nevăzute',
+    nav_wl: 'De văzut', wl_hdr: 'De văzut (Watchlist)', wl_check: 'Verifică acum', wl_empty: 'Lista este goală.', wl_avail: 'Disponibil!', wl_wait: 'Se așteaptă…', wl_remove: 'Elimină',
     states: {
       PLAYING: 'Redare', PAUSED_PLAYBACK: 'Pauză', STOPPED: 'Oprit',
       TRANSITIONING: 'Se încarcă…', NO_MEDIA_PRESENT: 'Inactiv', NO_TV: 'Fără TV'
@@ -707,6 +720,9 @@ function applyLang(){
   if($('navIptv')) $('navIptv').textContent = T('nav_iptv');
   if($('hdrIptv')) $('hdrIptv').textContent = T('iptv_hdr');
   if($('iptvFilter')) $('iptvFilter').placeholder = T('iptv_search_ph');
+  if($('navWatchlist')) $('navWatchlist').textContent = T('nav_wl');
+  if($('hdrWl')) $('hdrWl').textContent = T('wl_hdr');
+  if($('btnWlCheck')) $('btnWlCheck').textContent = T('wl_check');
   $('btnPlayerAdv').textContent = T('player_adv');
   $('filter').placeholder = T('search_ph');
   $('hdrDl').textContent = T('downloads');
@@ -734,12 +750,15 @@ function setPage(p){
   $('pageHome').classList.toggle('hidden', p !== 'home');
   $('pageSearch').classList.toggle('hidden', p !== 'search');
   $('pagePopular').classList.toggle('hidden', p !== 'popular');
+  $('pageWatchlist').classList.toggle('hidden', p !== 'watchlist');
   $('pageIptv').classList.toggle('hidden', p !== 'iptv');
   $('navHome').classList.toggle('active', p === 'home');
   $('navSearch').classList.toggle('active', p === 'search');
   $('navPopular').classList.toggle('active', p === 'popular');
+  $('navWatchlist').classList.toggle('active', p === 'watchlist');
   $('navIptv').classList.toggle('active', p === 'iptv');
   if(p === 'popular' && !popLoaded){ popLoaded = true; loadPopular(); }
+  if(p === 'watchlist'){ loadWatchlist(); }
   if(p === 'iptv' && !iptvLoaded){ iptvLoaded = true; loadIptvPlaylists(); }
   if(p === 'search' && !flLoaded && flEnabled){
     flLoaded = true;
@@ -1456,6 +1475,51 @@ async function jumpLive(){
     await api('/api/live/jump', {});
   } catch(e){ $('status').textContent = T('error') + e.message; }
 }
+let wlItems = [];
+async function loadWatchlist(){
+  try {
+    const d = await api('/api/watchlist');
+    wlItems = d.items || [];
+    wlKeys = new Set(wlItems.map(x => String(x.key||'')));
+    renderWatchlist();
+  } catch(e){ $('wlList').innerHTML = `<div class="muted">${esc(T('error') + e.message)}</div>`; }
+}
+function renderWatchlist(){
+  if(!wlItems.length){ $('wlList').innerHTML = `<div class="muted">${T('wl_empty')}</div>`; return; }
+  $('wlList').innerHTML = wlItems.map((it, idx) => {
+    const badge = it.available
+      ? `<span class="badge rel-stream">${T('wl_avail')}</span>`
+      : `<span class="muted" style="font-size:0.78rem;">${T('wl_wait')}</span>`;
+    return `<div class="item"><span class="name">${esc(it.title)}${it.year ? ' (' + esc(it.year) + ')' : ''} ${badge}</span>`
+      + (flEnabled ? `<button class="primary sm" onclick="searchWlOnFL(${idx})">${esc(torProvLabel)}</button>` : '')
+      + `<button class="sm" onclick="removeWl(${idx})">${T('wl_remove')}</button></div>`;
+  }).join('');
+}
+function searchWlOnFL(idx){
+  const it = wlItems[idx];
+  if(!it) return;
+  const q = it.imdb_id || it.search_title || it.title || '';
+  if(!q) return;
+  $('flQuery').value = q;
+  setPage('search');
+  searchFL('search');
+}
+async function removeWl(idx){
+  const it = wlItems[idx];
+  if(!it) return;
+  try {
+    await api('/api/watchlist', {item: it});
+    loadWatchlist();
+  } catch(e){ $('status').textContent = T('error') + e.message; }
+}
+async function checkWatchlistNow(){
+  $('btnWlCheck').disabled = true;
+  try {
+    await api('/api/watchlist/check', {});
+    await loadWatchlist();
+  } catch(e){ $('status').textContent = T('error') + e.message; }
+  finally { $('btnWlCheck').disabled = false; }
+}
 async function findPopOnFL(idx){
   const it = popItems[idx];
   if(!flEnabled || !it) return;
@@ -2057,6 +2121,9 @@ class WebRemoteServer:
                         src = (qs.get("source") or [""])[0]
                         channels = iptv.load_playlist(src) if src else []
                         self._json(200, {"channels": channels[:400]})
+                    elif parsed.path == "/api/watchlist":
+                        settings = srv._settings_getter()
+                        self._json(200, {"items": list(settings.get("watchlist") or [])})
                     elif parsed.path == "/api/trailer":
                         settings = srv._settings_getter()
                         tid = int((qs.get("id") or ["0"])[0] or 0)
@@ -2395,6 +2462,8 @@ class WebRemoteServer:
                         if not iptv.is_valid_stream_url(stream_url):
                             self._json(400, {"error": "Invalid stream URL"})
                             return
+                        if iptv.needs_ytdlp(stream_url):
+                            stream_url = iptv.resolve_stream_url(stream_url)
                         entry = srv.media_server.publish_live(stream_url, ch_name)
                         local_ip = dlna.local_ip_towards(r.ip)
                         live_url, didl = srv.media_server.didl_live(entry, local_ip)
@@ -2452,6 +2521,10 @@ class WebRemoteServer:
                             "added": added,
                             "keys": [str(x.get("key") or "") for x in wl],
                         })
+                    elif self.path == "/api/watchlist/check":
+                        settings = srv._settings_getter()
+                        newly = filelist.check_watchlist(settings)
+                        self._json(200, {"ok": True, "newly_available": len(newly)})
                     elif self.path == "/api/queue":
                         idx = int(body["id"])
                         item_path = srv._get_item(idx)

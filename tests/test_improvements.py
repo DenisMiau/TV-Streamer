@@ -1048,6 +1048,22 @@ javascript:alert(1)
     assert dlg.list_widget.count() == 1
     dlg.close()
 
+    # EPG XMLTV extraction & parsing + yt-dlp host detection + Web Remote Watchlist tab
+    import datetime
+    assert iptv.extract_epg_url('#EXTM3U url-tvg="https://epg.example.com/ro.xml.gz"\n') == "https://epg.example.com/ro.xml.gz"
+    sample_xml = b"""<?xml version="1.0" encoding="UTF-8"?>
+    <tv>
+      <programme start="20261207180000 +0000" stop="20261207200000 +0000" channel="tvr1.ro">
+        <title>Telejurnal</title>
+      </programme>
+    </tv>"""
+    epg = iptv.parse_epg_xml(sample_xml, now_utc=datetime.datetime(2026, 12, 7, 19, 0, tzinfo=datetime.timezone.utc))
+    assert "tvr1.ro" in epg and epg["tvr1.ro"]["title"] == "Telejurnal"
+    assert iptv.needs_ytdlp("https://www.youtube.com/euronewsro/live") is True
+    assert iptv.needs_ytdlp("https://www.twitch.tv/esl_cs") is True
+    assert iptv.needs_ytdlp("https://tvr-1.lg.mncdn.com/tvr1/playlist.m3u8") is False
+    assert "id=\"pageWatchlist\"" in HTML_PAGE and "async function loadWatchlist()" in HTML_PAGE
+
 
 if __name__ == "__main__":
     test_lan_ip()
