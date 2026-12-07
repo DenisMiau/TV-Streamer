@@ -3112,15 +3112,34 @@ class MainWindow(QMainWindow):
                     vlc = cand
                     break
         ext_srt = ""
+        sub_track_idx = None
+        pref = (self.settings.get("preferred_subtitle") or "rum").strip()
         if path == self.selected_path:
             sub = self.sub_combo.currentData() or ("none",)
-            ext_srt = sub[1] if sub[0] == "external" and len(sub) > 1 and os.path.isfile(sub[1]) else ""
+            if sub[0] == "external" and len(sub) > 1 and os.path.isfile(sub[1]):
+                ext_srt = sub[1]
+            elif sub[0] == "embedded" and len(sub) > 5:
+                sub_track_idx = int(sub[5])
+        if not ext_srt and sub_track_idx is None:
+            exts = config.external_subtitles(path)
+            if pref:
+                for p_srt in exts:
+                    if matches_language(config.guess_srt_language(p_srt), pref):
+                        ext_srt = p_srt
+                        break
+            if not ext_srt and len(exts) == 1:
+                ext_srt = exts[0]
         try:
             norm_path = os.path.normpath(os.path.abspath(path))
             if vlc:
                 cmd = [vlc, "--started-from-file"]
                 if ext_srt:
                     cmd.append(f"--sub-file={os.path.normpath(os.path.abspath(ext_srt))}")
+                elif sub_track_idx is not None:
+                    cmd.append(f"--sub-track={sub_track_idx}")
+                elif pref:
+                    lang_hint = "ro,rum,ron" if pref in ("rum", "ron", "ro") else pref
+                    cmd.append(f"--sub-language={lang_hint}")
                 cmd.append(norm_path)
                 subprocess.Popen(cmd, close_fds=True)
             elif os.name == "nt":
