@@ -599,7 +599,7 @@ class QuickTourOverlay(QWidget):
     def _build_card(self):
         tok = self._tok
         self.card = QFrame(self)
-        self.card.setFixedWidth(348)
+        self.card.setFixedWidth(400)
         self.card.setStyleSheet(
             f"QFrame {{ background: {tok['card']}; border: 1.5px solid {tok['primary_a']}; border-radius: 14px; }}"
             f"QLabel {{ border: none; background: transparent; color: {tok['text']}; }}"
@@ -658,12 +658,14 @@ class QuickTourOverlay(QWidget):
 
         self.back_btn = QPushButton(self.t("tour_back"))
         self.back_btn.setCursor(Qt.PointingHandCursor)
+        self.back_btn.setStyleSheet("padding: 7px 12px;")
         self.back_btn.clicked.connect(self._prev_step)
         btns.addWidget(self.back_btn)
 
         self.next_btn = QPushButton()
         self.next_btn.setObjectName("playButton")
         self.next_btn.setCursor(Qt.PointingHandCursor)
+        self.next_btn.setStyleSheet("padding: 7px 16px;")
         self.next_btn.clicked.connect(self._next_step)
         btns.addWidget(self.next_btn)
         lay.addLayout(btns)
