@@ -588,6 +588,9 @@ class FileListDialog(QDialog):
             ("movies_4k", "fl_cat_movies_4k"),
             ("series_hd", "fl_cat_series_hd"),
             ("series_4k", "fl_cat_series_4k"),
+            ("sport", "fl_cat_sport"),
+            ("docs", "fl_cat_docs"),
+            ("shows", "fl_cat_shows"),
             ("all", "fl_cat_all"),
         ):
             self.cat_combo.addItem(t(label_key), key)

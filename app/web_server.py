@@ -426,6 +426,9 @@ HTML_PAGE = """<!doctype html>
         <option value="movies_4k">Movies 4K</option>
         <option value="series_hd">Series HD</option>
         <option value="series_4k">Series 4K</option>
+        <option value="sport">Sports</option>
+        <option value="docs">Documentaries</option>
+        <option value="shows">TV Shows</option>
         <option value="all">All</option>
       </select>
       <button class="primary sm" id="btnFlSearch" onclick="searchFL('search')">Search</button>
@@ -549,7 +552,7 @@ const I18N = {
     series_back: '← Back', series_season: n => `Season ${n}`, open_torrent: '+ .torrent', torrent_opened: n => `Opened in torrent client: ${n}`,
     dl_url_btn: '+ URL', dl_url_prompt: 'Enter link (http://, https://, or magnet:):', dl_url_started: 'Downloading from URL…', dl_url_done: n => `Downloaded: ${n}`, dl_magnet_ok: 'Magnet link opened in torrent client',
     fl_search_ph: 'Search FileList…', fl_search: 'Search', fl_popular: 'Most Downloaded', fl_latest: 'Recently Added', fl_searching: 'Searching FileList…', fl_none: 'No torrents found',
-    fl_cat_video: 'Movies & Series', fl_cat_mhd: 'Movies HD', fl_cat_m4k: 'Movies 4K', fl_cat_shd: 'Series HD', fl_cat_s4k: 'Series 4K', fl_cat_all: 'All',
+    fl_cat_video: 'Movies & Series', fl_cat_mhd: 'Movies HD', fl_cat_m4k: 'Movies 4K', fl_cat_shd: 'Series HD', fl_cat_s4k: 'Series 4K', fl_cat_sport: 'Sports', fl_cat_docs: 'Documentaries', fl_cat_shows: 'TV Shows', fl_cat_all: 'All',
     fl_details_tip: 'View details', fl_open_comments: 'View on FileList ↗', fl_dl_btn: 'Download', fl_genres: 'Genres', fl_cast: 'Cast', fl_director: 'Director', fl_no_ov: 'No description available.',
     fl_reviews_hdr: 'Viewer Reviews (TMDB)', fl_reviews_loading: 'Loading reviews…', fl_reviews_none: 'No reviews available.',
     pop_hdr: 'Popular Now', pop_trending: 'All platforms', pop_foryou: 'For You', pop_movies: 'Movies', pop_series: 'Series', pop_only_fl: 'Downloadable on FileList',
@@ -588,7 +591,7 @@ const I18N = {
     series_back: '← Înapoi', series_season: n => `Sezonul ${n}`, open_torrent: '+ .torrent', torrent_opened: n => `Deschis în clientul de torrent: ${n}`,
     dl_url_btn: '+ Link', dl_url_prompt: 'Introdu link-ul (http://, https:// sau magnet:):', dl_url_started: 'Se descarcă de pe link…', dl_url_done: n => `Descărcat: ${n}`, dl_magnet_ok: 'Link-ul magnet a fost deschis în clientul de torrent',
     fl_search_ph: 'Caută pe FileList…', fl_search: 'Caută', fl_popular: 'Cele mai descărcate', fl_latest: 'Nou adăugate', fl_searching: 'Se caută pe FileList…', fl_none: 'Nu s-au găsit torrente',
-    fl_cat_video: 'Filme & Seriale', fl_cat_mhd: 'Filme HD', fl_cat_m4k: 'Filme 4K', fl_cat_shd: 'Seriale HD', fl_cat_s4k: 'Seriale 4K', fl_cat_all: 'Toate',
+    fl_cat_video: 'Filme & Seriale', fl_cat_mhd: 'Filme HD', fl_cat_m4k: 'Filme 4K', fl_cat_shd: 'Seriale HD', fl_cat_s4k: 'Seriale 4K', fl_cat_sport: 'Sport', fl_cat_docs: 'Documentare', fl_cat_shows: 'Emisiuni TV', fl_cat_all: 'Toate',
     fl_details_tip: 'Vezi detalii', fl_open_comments: 'Vezi pe FileList ↗', fl_dl_btn: 'Descarcă', fl_genres: 'Genuri', fl_cast: 'Actori', fl_director: 'Regizor', fl_no_ov: 'Nicio descriere disponibilă.',
     fl_reviews_hdr: 'Recenzii spectatori (TMDB)', fl_reviews_loading: 'Se încarcă recenziile…', fl_reviews_none: 'Nu există recenzii disponibile.',
     pop_hdr: 'Populare acum', pop_trending: 'Toate platformele', pop_foryou: 'Pentru tine', pop_movies: 'Filme', pop_series: 'Seriale', pop_only_fl: 'Doar pe FileList',
@@ -663,7 +666,10 @@ function applyLang(){
   $('flCat').options[2].textContent = T('fl_cat_m4k');
   $('flCat').options[3].textContent = T('fl_cat_shd');
   $('flCat').options[4].textContent = T('fl_cat_s4k');
-  $('flCat').options[5].textContent = T('fl_cat_all');
+  $('flCat').options[5].textContent = T('fl_cat_sport');
+  $('flCat').options[6].textContent = T('fl_cat_docs');
+  $('flCat').options[7].textContent = T('fl_cat_shows');
+  $('flCat').options[8].textContent = T('fl_cat_all');
   $('hdrPop').textContent = T('pop_hdr');
   $('popSource').options[0].textContent = T('pop_trending');
   $('btnPopForYou').textContent = T('pop_foryou');

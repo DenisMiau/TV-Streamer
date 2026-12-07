@@ -24,6 +24,9 @@ CATEGORIES = {
     "movies_4k": "6,26",               # Filme 4K, 4K Blu-Ray
     "series_hd": "21",                 # Seriale HD
     "series_4k": "27",                 # Seriale 4K
+    "sport": "13",                     # Sport
+    "docs": "16",                      # Documentare (Docs)
+    "shows": "21,27,18",               # Emisiuni / TV Shows (Seriale HD/4K + Diverse)
     "all": "",                         # All categories (720p/SD still filtered out)
 }
 
@@ -765,8 +768,10 @@ def search_1337x(query: str, category: str = "video", mode: str = "search", limi
     cat_seg = None
     if category in ("movies_hd", "movies_4k"):
         cat_seg = "Movies"
-    elif category in ("series_hd", "series_4k"):
+    elif category in ("series_hd", "series_4k", "shows"):
         cat_seg = "TV"
+    elif category == "docs":
+        cat_seg = "Documentaries"
 
     if query:
         q_enc = urllib.parse.quote(query)
