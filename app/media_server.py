@@ -1,12 +1,14 @@
 """HTTP server that streams local media files (with Range support) and subtitles to the TV."""
 import logging
 import os
+import queue
 import re
 import secrets
 import socket
 import subprocess
 import sys
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from xml.sax.saxutils import escape
 
@@ -282,17 +284,35 @@ class MediaServer:
                 self.end_headers()
                 if not body:
                     return
-                cmd = [
-                    ffmpeg, "-hide_banner", "-loglevel", "error",
-                    "-user_agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
-                    "-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "5",
+                url_low = live_entry.url.lower()
+                is_http = url_low.startswith(("http://", "https://"))
+                cmd = [ffmpeg, "-hide_banner", "-loglevel", "error"]
+                if is_http:
+                    cmd += [
+                        "-user_agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
+                        "-http_persistent", "1",
+                        "-rw_timeout", "15000000",
+                        "-reconnect", "1",
+                        "-reconnect_streamed", "1",
+                        "-reconnect_delay_max", "5",
+                    ]
+                    if ".m3u8" in url_low or "m3u8" in url_low:
+                        cmd += ["-live_start_index", "-3"]
+                cmd += [
+                    "-fflags", "+genpts+igndts+discardcorrupt",
                     "-i", live_entry.url,
-                    "-fflags", "+genpts",
                     "-c:v", "copy",
                     "-c:a", "aac", "-b:a", "192k", "-ac", "2",
+                    "-af", "aresample=async=1:first_pts=0",
+                    "-avoid_negative_ts", "make_zero",
+                    "-max_interleave_delta", "0",
+                    "-mpegts_flags", "+resend_headers",
                     "-f", "mpegts", "pipe:1",
                 ]
                 proc = None
+                stop_ev = threading.Event()
+                # ~8 MB jitter buffer (128 x 64 KB chunks); pre-fill ~1.2 MB (max 2.5s) before streaming to TV
+                buf_q: queue.Queue = queue.Queue(maxsize=128)
                 try:
                     proc = subprocess.Popen(
                         cmd,
@@ -302,14 +322,58 @@ class MediaServer:
                     )
                     with server_self._lock:
                         server_self._live_procs.add(proc)
-                    while True:
-                        chunk = proc.stdout.read(65536)
-                        if not chunk:
+
+                    def _reader():
+                        try:
+                            while not stop_ev.is_set():
+                                chunk = proc.stdout.read(65536)
+                                if not chunk:
+                                    break
+                                while not stop_ev.is_set():
+                                    try:
+                                        buf_q.put(chunk, timeout=0.5)
+                                        break
+                                    except queue.Full:
+                                        continue
+                        except OSError:
+                            pass
+                        finally:
+                            try:
+                                buf_q.put(None, timeout=1.0)
+                            except queue.Full:
+                                pass
+
+                    t_read = threading.Thread(target=_reader, daemon=True)
+                    t_read.start()
+
+                    # Pre-buffer ~1.2 MB (or max 2.5s) to absorb HLS segment jitter
+                    prebuf = []
+                    pre_bytes = 0
+                    deadline = time.monotonic() + 2.5
+                    eof = False
+                    while pre_bytes < 1200 * 1024 and time.monotonic() < deadline:
+                        rem = max(0.05, deadline - time.monotonic())
+                        try:
+                            item = buf_q.get(timeout=rem)
+                        except queue.Empty:
                             break
+                        if item is None:
+                            eof = True
+                            break
+                        prebuf.append(item)
+                        pre_bytes += len(item)
+
+                    for chunk in prebuf:
                         self.wfile.write(chunk)
+                    while not eof:
+                        item = buf_q.get()
+                        if item is None:
+                            break
+                        self.wfile.write(item)
                 except (ConnectionResetError, BrokenPipeError, ConnectionAbortedError, OSError):
                     pass
                 finally:
+                    stop_ev.set()
                     if proc is not None:
                         with server_self._lock:
                             server_self._live_procs.discard(proc)
