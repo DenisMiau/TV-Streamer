@@ -316,7 +316,7 @@ class LiveTVDialog(QDialog):
 
             pc_btn = QPushButton(self.t("iptv_play_pc"))
             pc_btn.setMinimumHeight(28)
-            pc_btn.clicked.connect(lambda _=False, u=ch["url"]: self._play_on_pc(u))
+            pc_btn.clicked.connect(lambda _=False, u=ch["url"], n=ch["name"]: self._play_on_pc(u, n))
             row.addWidget(pc_btn)
 
             li = QListWidgetItem(self.list_widget)
@@ -338,16 +338,20 @@ class LiveTVDialog(QDialog):
         self._render_channels()
 
     @staticmethod
-    def _play_on_pc(url: str):
+    def _play_on_pc(url: str, name: str = "Live TV"):
+        """Open a live stream in the user's default .m3u8 media player (not the web browser)."""
+        if os.name == "nt":
+            try:
+                os.makedirs(config.CACHE_DIR, exist_ok=True)
+                tmp_m3u = os.path.join(config.CACHE_DIR, "live_open.m3u8")
+                safe_name = (name or "Live TV").replace("\r", " ").replace("\n", " ").strip()
+                with open(tmp_m3u, "w", encoding="utf-8") as f:
+                    f.write(f"#EXTM3U\n#EXTINF:-1,{safe_name}\n{url}\n")
+                os.startfile(tmp_m3u)
+                return
+            except OSError:
+                pass
         vlc = shutil.which("vlc")
-        if not vlc and os.name == "nt":
-            for cand in (
-                r"C:\Program Files\VideoLAN\VLC\vlc.exe",
-                r"C:\Program Files (x86)\VideoLAN\VLC\vlc.exe",
-            ):
-                if os.path.isfile(cand):
-                    vlc = cand
-                    break
         if vlc:
             subprocess.Popen([vlc, url], close_fds=True)
         else:
