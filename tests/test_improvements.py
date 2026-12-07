@@ -1007,18 +1007,32 @@ javascript:alert(1)
         loaded = iptv.load_playlist(p)
         assert len(loaded) == 2
 
-    # MediaServer live endpoint HEAD check (video/mp2t + DLNA.ORG_OP=00)
+    # MediaServer live endpoint HEAD check + timeshift offset indexing & TS sync alignment
+    from app.media_server import _align_ts_offset
     ms = MediaServer(port=0)
     try:
         entry = ms.publish_live("https://example.com/live/digi24.m3u8", "Digi 24 HD")
         live_url, didl = ms.didl_live(entry, "127.0.0.1")
         assert live_url.endswith(f"/live/{entry.token}.ts")
         assert "video/mp2t" in didl and "videoBroadcast" in didl and "DLNA.ORG_OP=00" in didl
+        off_url, _ = ms.didl_live(entry, "127.0.0.1", offset=37600)
+        assert off_url.endswith(f"/live/{entry.token}.ts?offset=37600")
+        entry.index = [(0.0, 0), (5.0, 18800), (10.0, 37600), (20.0, 75200)]
+        entry.bytes_written = 75200
+        assert entry.offset_for_second(12.0) == 37600
+        assert entry.offset_for_second(0.0) == 0
+        # Test 0x47 188-byte sync alignment
+        with open(entry.file_path, "wb") as f:
+            f.write(b"\x00" * 10 + (b"\x47" + b"\x11" * 187) * 5)
+        with open(entry.file_path, "rb") as f:
+            assert _align_ts_offset(f, 0) == 10
         req = urllib.request.Request(live_url, method="HEAD")
         with urllib.request.urlopen(req, timeout=5) as resp:
             assert resp.status == 200
             assert resp.headers.get("Content-Type") == "video/mp2t"
             assert "DLNA.ORG_OP=00" in (resp.headers.get("contentFeatures.dlna.org") or "")
+        ms.stop_live()
+        assert not os.path.exists(entry.file_path)
     finally:
         ms.shutdown()
 

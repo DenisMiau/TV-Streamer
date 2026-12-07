@@ -236,6 +236,9 @@ class MainWindow(QMainWindow):
         self._tour_overlay = None
         self._auto_sub_tried = set()
         self._embedded_pages = {}
+        self._live_entry = None
+        self._live_play_sec = 0.0
+        self._live_last_tick = 0.0
 
         self.watcher = QFileSystemWatcher(self)
         self.rescan_timer = QTimer(self, singleShot=True, interval=1500, timeout=self._populate_library)
@@ -828,6 +831,16 @@ class MainWindow(QMainWindow):
         self.stop_btn = tool(self.stop)
         self.back_btn = tool(lambda: self.skip(-10), "−10s")
         self.fwd_btn = tool(lambda: self.skip(30), "+30s")
+        self.live_jump_btn = QPushButton("🔴 LIVE")
+        self.live_jump_btn.setCursor(Qt.PointingHandCursor)
+        self.live_jump_btn.setFixedHeight(32)
+        self.live_jump_btn.setStyleSheet(
+            "background: #7f1d1d; color: #fecaca; border: 1px solid #ef4444; "
+            "border-radius: 8px; padding: 0 10px; font-weight: 700; font-size: 8.5pt;"
+        )
+        self.live_jump_btn.clicked.connect(self.jump_to_live)
+        self.live_jump_btn.hide()
+        controls.addWidget(self.live_jump_btn)
         self.pos_label = QLabel("0:00")
         self.pos_label.setMinimumWidth(52)
         self.pos_label.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
@@ -1044,6 +1057,8 @@ class MainWindow(QMainWindow):
         self.stop_btn.setToolTip(self.t("tip_stop"))
         self.back_btn.setToolTip(self.t("tip_back_10"))
         self.fwd_btn.setToolTip(self.t("tip_fwd_30"))
+        self.live_jump_btn.setText(self.t("iptv_back_to_live"))
+        self.live_jump_btn.setToolTip(self.t("iptv_live_tip"))
         self.mute_btn.setToolTip(self.t("tip_mute"))
         if not self.selected_path:
             self.title_label.setText(self.t("select_video"))
@@ -1114,12 +1129,19 @@ class MainWindow(QMainWindow):
         local_ip = dlna.local_ip_towards(r.ip)
         url, didl = self.server.didl_live(entry, local_ip)
         self.playing_path = None
+        self._live_entry = entry
+        self._live_play_sec = 0.0
+        self._live_last_tick = time.monotonic()
         self._user_stopped = False
         self.status(self.t("status_sending", tv=r.name))
         self.now_label.setText(self.t("iptv_live_now", name=title))
         self.mini_poster.hide()
+        self.live_jump_btn.show()
         self._set_controls_enabled(True)
-        self.seek_slider.setEnabled(False)
+        self.seek_slider.setRange(0, 1)
+        self.seek_slider.setValue(1)
+        self.pos_label.setText("LIVE")
+        self.dur_label.setText("LIVE")
 
         def done(_):
             self.status(self.t("iptv_live_now", name=title))
@@ -1127,10 +1149,38 @@ class MainWindow(QMainWindow):
                 self.poll_timer.start()
 
         def failed(msg):
+            self._live_entry = None
+            self.live_jump_btn.hide()
             self.server.stop_live()
             self.status(self.t("status_play_failed", msg=msg), error=True)
 
         self.run(r.load, url, didl, done=done, failed=failed)
+
+    def _seek_live(self, target_sec: float, snap_live: bool = False):
+        r = self.current_renderer
+        entry = self._live_entry
+        if not r or not entry:
+            return
+        buf = entry.buffered_seconds()
+        if snap_live or target_sec >= max(0.0, buf - 3.0):
+            offset = entry.live_edge_offset()
+            self._live_play_sec = buf
+            snap_live = True
+        else:
+            clamped = max(0.0, min(float(target_sec), buf))
+            offset = entry.offset_for_second(clamped)
+            self._live_play_sec = clamped
+        self._live_last_tick = time.monotonic()
+        local_ip = dlna.local_ip_towards(r.ip)
+        url, didl = self.server.didl_live(entry, local_ip, offset=offset)
+        behind = max(0, int(buf - self._live_play_sec))
+        self.pos_label.setText("LIVE" if snap_live or behind < 4 else f"-{fmt(behind)}")
+        self.seek_slider.setValue(int(self._live_play_sec))
+        self.run(r.load, url, didl, done=lambda _: self._poll(), failed=lambda msg: self.status(self.t("status_play_failed", msg=msg), error=True))
+
+    def jump_to_live(self):
+        if self._live_entry:
+            self._seek_live(self._live_entry.buffered_seconds(), snap_live=True)
 
     def _check_watchlist_bg(self):
         if not self.settings.get("watchlist") or not filelist.is_configured(self.settings):
@@ -3078,6 +3128,8 @@ class MainWindow(QMainWindow):
     def play_selected(self):
         if not self.selected_path:
             return
+        self._live_entry = None
+        self.live_jump_btn.hide()
         if not self.current_renderer:
             QMessageBox.information(self, config.APP_NAME, self.t("msg_no_tv"))
             return
@@ -3296,6 +3348,41 @@ class MainWindow(QMainWindow):
 
     def _apply_status(self, st):
         state, pos, dur = st["state"], st["position"], st["duration"]
+        c = themes.theme_tokens(self.settings.get("ui_theme", "default"))
+        if self._live_entry is not None:
+            entry = self._live_entry
+            now_m = time.monotonic()
+            dt = max(0.0, now_m - self._live_last_tick) if self._live_last_tick else 0.0
+            self._live_last_tick = now_m
+            buf = entry.buffered_seconds()
+            if state == "PLAYING":
+                self._live_play_sec = min(buf, self._live_play_sec + dt)
+            if not self.user_seeking:
+                self.seek_slider.setRange(0, max(1, int(buf)))
+                self.seek_slider.setValue(int(self._live_play_sec))
+                behind = max(0, int(buf - self._live_play_sec))
+                self.dur_label.setText("LIVE")
+                self.pos_label.setText(f"-{fmt(behind)}" if behind >= 4 else "LIVE")
+                if behind >= 4:
+                    self.now_label.setText(f"⏪ -{fmt(behind)}  ·  {entry.title}")
+                    self.live_jump_btn.setStyleSheet(
+                        "background: #dc2626; color: #ffffff; border: 1px solid #f87171; "
+                        "border-radius: 8px; padding: 0 10px; font-weight: 700; font-size: 8.5pt;"
+                    )
+                else:
+                    self.now_label.setText(self.t("iptv_live_now", name=entry.title))
+                    self.live_jump_btn.setStyleSheet(
+                        "background: #7f1d1d; color: #fecaca; border: 1px solid #ef4444; "
+                        "border-radius: 8px; padding: 0 10px; font-weight: 700; font-size: 8.5pt;"
+                    )
+            self.pp_btn.setIcon(icons.icon("pause" if state in ("PLAYING", "TRANSITIONING") else "play", c["text"], 16))
+            self.last_state = state
+            if state in ("STOPPED", "NO_MEDIA_PRESENT") and self._user_stopped:
+                self._live_entry = None
+                self.live_jump_btn.hide()
+                self.now_label.setText(self.t("nothing_playing"))
+                self.poll_timer.stop()
+            return
         if dur:
             self.duration = dur
             self.seek_slider.setMaximum(dur)
@@ -3303,7 +3390,6 @@ class MainWindow(QMainWindow):
         if not self.user_seeking:
             self.seek_slider.setValue(pos)
             self.pos_label.setText(fmt(pos))
-        c = themes.theme_tokens(self.settings.get("ui_theme", "default"))
         self.pp_btn.setIcon(icons.icon("pause" if state in ("PLAYING", "TRANSITIONING") else "play", c["text"], 16))
         name = pretty_name(self.playing_path) if self.playing_path else ""
         if state == "PAUSED_PLAYBACK":
@@ -3471,6 +3557,8 @@ class MainWindow(QMainWindow):
             self._command(r.play, msg=self.t("status_resumed"))
 
     def stop(self):
+        self._live_entry = None
+        self.live_jump_btn.hide()
         self.server.stop_live()
         r = self.current_renderer
         if r:
@@ -3479,6 +3567,9 @@ class MainWindow(QMainWindow):
             self._command(r.stop, msg=self.t("status_stopped"))
 
     def skip(self, delta):
+        if self.current_renderer and self._live_entry is not None:
+            self._seek_live(self._live_play_sec + delta)
+            return
         if self.current_renderer and self.playing_path:
             self._credits_dwell_sec = 0
             target = max(0, min(self.seek_slider.value() + delta, max(0, self.duration - 5)))
@@ -3489,6 +3580,9 @@ class MainWindow(QMainWindow):
     def _seek_released(self):
         self.user_seeking = False
         self._credits_dwell_sec = 0
+        if self.current_renderer and self._live_entry is not None:
+            self._seek_live(self.seek_slider.value())
+            return
         if self.current_renderer and self.playing_path:
             self._command(self.current_renderer.seek, self.seek_slider.value())
 

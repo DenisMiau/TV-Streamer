@@ -1,7 +1,6 @@
 """HTTP server that streams local media files (with Range support) and subtitles to the TV."""
 import logging
 import os
-import queue
 import re
 import secrets
 import socket
@@ -9,10 +8,11 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from xml.sax.saxutils import escape
 
-from . import dlna, transcoder
+from . import config, dlna, transcoder
 
 log = logging.getLogger(__name__)
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
@@ -56,12 +56,148 @@ class MediaEntry:
         self.token = secrets.token_hex(12)
 
 
+_MAX_TIMESHIFT_BYTES = 4 * 1024 * 1024 * 1024  # 4 GB safety cap
+
+
+def _align_ts_offset(fh, offset: int) -> int:
+    """Align a byte offset to the nearest MPEG-TS 188-byte sync packet (0x47)."""
+    offset = max(0, (int(offset) // 188) * 188)
+    fh.seek(offset)
+    probe = fh.read(188 * 4)
+    for i in range(len(probe) - 188):
+        if probe[i] == 0x47 and probe[i + 188] == 0x47:
+            return offset + i
+    return offset
+
+
 class LiveEntry:
+    """Live TV stream backed by a continuous rolling MPEG-TS timeshift file for instant rewind & LIVE jump."""
+
     def __init__(self, stream_url: str, title: str = "Live TV"):
         self.url = stream_url
         self.title = title or "Live TV"
         self.mime = "video/mp2t"
         self.token = secrets.token_hex(12)
+        ts_dir = os.path.join(config.CACHE_DIR, "timeshift")
+        os.makedirs(ts_dir, exist_ok=True)
+        self.file_path = os.path.join(ts_dir, f"{self.token}.ts")
+        self._lock = threading.Lock()
+        self._stop_ev = threading.Event()
+        self._proc = None
+        self._writer_thread = None
+        self.started_at = 0.0
+        self.bytes_written = 0
+        self.eof = False
+        self.index: list[tuple[float, int]] = [(0.0, 0)]  # (elapsed_sec, byte_offset)
+
+    def ensure_started(self, ffmpeg: str):
+        with self._lock:
+            if self._writer_thread is not None or self._stop_ev.is_set():
+                return
+            url_low = self.url.lower()
+            is_http = url_low.startswith(("http://", "https://"))
+            cmd = [ffmpeg, "-hide_banner", "-loglevel", "error"]
+            if is_http:
+                cmd += [
+                    "-user_agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
+                    "-http_persistent", "1",
+                    "-rw_timeout", "15000000",
+                    "-reconnect", "1",
+                    "-reconnect_streamed", "1",
+                    "-reconnect_delay_max", "5",
+                ]
+                if "m3u8" in url_low:
+                    cmd += ["-live_start_index", "-3"]
+            cmd += [
+                "-fflags", "+genpts+igndts+discardcorrupt",
+                "-i", self.url,
+                "-c:v", "copy",
+                "-c:a", "aac", "-b:a", "192k", "-ac", "2",
+                "-af", "aresample=async=1:first_pts=0",
+                "-avoid_negative_ts", "make_zero",
+                "-max_interleave_delta", "0",
+                "-mpegts_flags", "+resend_headers",
+                "-f", "mpegts", "pipe:1",
+            ]
+            self._proc = subprocess.Popen(
+                cmd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                creationflags=_NO_WINDOW,
+            )
+            self.started_at = time.monotonic()
+            self._writer_thread = threading.Thread(target=self._record_loop, daemon=True)
+            self._writer_thread.start()
+
+    def _record_loop(self):
+        last_idx_t = 0.0
+        try:
+            with open(self.file_path, "wb") as out:
+                while not self._stop_ev.is_set():
+                    chunk = self._proc.stdout.read(65536)
+                    if not chunk:
+                        break
+                    out.write(chunk)
+                    out.flush()
+                    now = time.monotonic()
+                    elapsed = max(0.0, now - self.started_at)
+                    with self._lock:
+                        self.bytes_written += len(chunk)
+                        if elapsed - last_idx_t >= 1.0:
+                            self.index.append((elapsed, self.bytes_written))
+                            last_idx_t = elapsed
+                        if self.bytes_written >= _MAX_TIMESHIFT_BYTES:
+                            break
+        except OSError:
+            pass
+        finally:
+            with self._lock:
+                self.eof = True
+
+    def buffered_seconds(self) -> float:
+        with self._lock:
+            if not self.started_at:
+                return 0.0
+            if self.eof and self.index:
+                return self.index[-1][0]
+            return max(0.0, time.monotonic() - self.started_at)
+
+    def offset_for_second(self, target_sec: float) -> int:
+        sec = max(0.0, float(target_sec))
+        with self._lock:
+            if not self.index:
+                return 0
+            best_off = 0
+            for t, off in self.index:
+                if t <= sec:
+                    best_off = off
+                else:
+                    break
+            return max(0, min(best_off, self.bytes_written))
+
+    def live_edge_offset(self) -> int:
+        buf = self.buffered_seconds()
+        return self.offset_for_second(max(0.0, buf - 2.0))
+
+    def stop(self):
+        self._stop_ev.set()
+        with self._lock:
+            proc = self._proc
+            self._proc = None
+        if proc is not None:
+            try:
+                proc.terminate()
+                proc.wait(timeout=2)
+            except Exception:  # noqa: BLE001
+                try:
+                    proc.kill()
+                except OSError:
+                    pass
+        try:
+            if os.path.isfile(self.file_path):
+                os.remove(self.file_path)
+        except OSError:
+            pass
 
 
 class MediaServer:
@@ -89,13 +225,10 @@ class MediaServer:
 
     def stop_live(self):
         with self._lock:
-            procs = list(self._live_procs)
-            self._live_procs.clear()
-        for p in procs:
-            try:
-                p.terminate()
-            except OSError:
-                pass
+            entries = list(self.live_entries.values())
+            self.live_entries.clear()
+        for e in entries:
+            e.stop()
 
     # ---------------------------------------------------------- publishing
     def publish(self, path, srt_bytes=None):
@@ -116,8 +249,9 @@ class MediaServer:
             self.live_entries[entry.token] = entry
         return entry
 
-    def didl_live(self, entry: LiveEntry, local_ip: str):
-        media_url = f"http://{local_ip}:{self.port}/live/{entry.token}.ts"
+    def didl_live(self, entry: LiveEntry, local_ip: str, offset: int | None = None):
+        suffix = f"?offset={max(0, int(offset))}" if offset is not None else ""
+        media_url = f"http://{local_ip}:{self.port}/live/{entry.token}.ts{suffix}"
         protocol_info = f"http-get:*:video/mp2t:{DLNA_LIVE_FLAGS}"
         return media_url, (
             '<DIDL-Lite xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/" '
@@ -179,14 +313,20 @@ class MediaServer:
                 if not dlna.is_lan_ip(self.client_address[0]):
                     self.send_error(403, "Local network access only")
                     return
-                m_live = re.match(r"^/live/([0-9a-f]+)\.ts$", self.path)
+                parsed = urllib.parse.urlparse(self.path)
+                m_live = re.match(r"^/live/([0-9a-f]+)\.ts$", parsed.path)
                 if m_live:
                     with server_self._lock:
                         live_entry = server_self.live_entries.get(m_live.group(1))
                     if live_entry is None:
                         self.send_error(404)
                         return
-                    self._send_live(live_entry, body)
+                    qs = urllib.parse.parse_qs(parsed.query)
+                    try:
+                        start_offset = max(0, int((qs.get("offset") or ["0"])[0]))
+                    except ValueError:
+                        start_offset = 0
+                    self._send_live(live_entry, body, start_offset=start_offset)
                     return
                 entry, kind = self._lookup()
                 if entry is None:
@@ -270,7 +410,7 @@ class MediaServer:
                 except (ConnectionResetError, BrokenPipeError, ConnectionAbortedError):
                     pass
 
-            def _send_live(self, live_entry, body):
+            def _send_live(self, live_entry: LiveEntry, body: bool, start_offset: int = 0):
                 ffmpeg = transcoder.ffmpeg_path()
                 if not ffmpeg:
                     self.send_error(503, "FFmpeg not available")
@@ -284,107 +424,32 @@ class MediaServer:
                 self.end_headers()
                 if not body:
                     return
-                url_low = live_entry.url.lower()
-                is_http = url_low.startswith(("http://", "https://"))
-                cmd = [ffmpeg, "-hide_banner", "-loglevel", "error"]
-                if is_http:
-                    cmd += [
-                        "-user_agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
-                        "-http_persistent", "1",
-                        "-rw_timeout", "15000000",
-                        "-reconnect", "1",
-                        "-reconnect_streamed", "1",
-                        "-reconnect_delay_max", "5",
-                    ]
-                    if ".m3u8" in url_low or "m3u8" in url_low:
-                        cmd += ["-live_start_index", "-3"]
-                cmd += [
-                    "-fflags", "+genpts+igndts+discardcorrupt",
-                    "-i", live_entry.url,
-                    "-c:v", "copy",
-                    "-c:a", "aac", "-b:a", "192k", "-ac", "2",
-                    "-af", "aresample=async=1:first_pts=0",
-                    "-avoid_negative_ts", "make_zero",
-                    "-max_interleave_delta", "0",
-                    "-mpegts_flags", "+resend_headers",
-                    "-f", "mpegts", "pipe:1",
-                ]
-                proc = None
-                stop_ev = threading.Event()
-                # ~8 MB jitter buffer (128 x 64 KB chunks); pre-fill ~1.2 MB (max 2.5s) before streaming to TV
-                buf_q: queue.Queue = queue.Queue(maxsize=128)
+                live_entry.ensure_started(ffmpeg)
+                # Wait briefly for file creation & initial ~1.2 MB pre-buffer (only on initial tune-in)
+                deadline = time.monotonic() + 4.0
+                target_pre = 1200 * 1024 if start_offset == 0 else start_offset + 256 * 1024
+                while not live_entry._stop_ev.is_set() and not live_entry.eof:
+                    if os.path.isfile(live_entry.file_path) and live_entry.bytes_written >= target_pre:
+                        break
+                    if time.monotonic() >= deadline and os.path.isfile(live_entry.file_path) and live_entry.bytes_written > start_offset:
+                        break
+                    time.sleep(0.05)
+                if not os.path.isfile(live_entry.file_path):
+                    return
                 try:
-                    proc = subprocess.Popen(
-                        cmd,
-                        stdout=subprocess.PIPE,
-                        stderr=subprocess.DEVNULL,
-                        creationflags=_NO_WINDOW,
-                    )
-                    with server_self._lock:
-                        server_self._live_procs.add(proc)
-
-                    def _reader():
-                        try:
-                            while not stop_ev.is_set():
-                                chunk = proc.stdout.read(65536)
-                                if not chunk:
-                                    break
-                                while not stop_ev.is_set():
-                                    try:
-                                        buf_q.put(chunk, timeout=0.5)
-                                        break
-                                    except queue.Full:
-                                        continue
-                        except OSError:
-                            pass
-                        finally:
-                            try:
-                                buf_q.put(None, timeout=1.0)
-                            except queue.Full:
-                                pass
-
-                    t_read = threading.Thread(target=_reader, daemon=True)
-                    t_read.start()
-
-                    # Pre-buffer ~1.2 MB (or max 2.5s) to absorb HLS segment jitter
-                    prebuf = []
-                    pre_bytes = 0
-                    deadline = time.monotonic() + 2.5
-                    eof = False
-                    while pre_bytes < 1200 * 1024 and time.monotonic() < deadline:
-                        rem = max(0.05, deadline - time.monotonic())
-                        try:
-                            item = buf_q.get(timeout=rem)
-                        except queue.Empty:
-                            break
-                        if item is None:
-                            eof = True
-                            break
-                        prebuf.append(item)
-                        pre_bytes += len(item)
-
-                    for chunk in prebuf:
-                        self.wfile.write(chunk)
-                    while not eof:
-                        item = buf_q.get()
-                        if item is None:
-                            break
-                        self.wfile.write(item)
+                    with open(live_entry.file_path, "rb") as fh:
+                        aligned = _align_ts_offset(fh, start_offset) if start_offset > 0 else 0
+                        fh.seek(aligned)
+                        while not live_entry._stop_ev.is_set():
+                            chunk = fh.read(65536)
+                            if chunk:
+                                self.wfile.write(chunk)
+                                continue
+                            if live_entry.eof:
+                                break
+                            time.sleep(0.05)
                 except (ConnectionResetError, BrokenPipeError, ConnectionAbortedError, OSError):
                     pass
-                finally:
-                    stop_ev.set()
-                    if proc is not None:
-                        with server_self._lock:
-                            server_self._live_procs.discard(proc)
-                        try:
-                            proc.terminate()
-                            proc.wait(timeout=2)
-                        except Exception:  # noqa: BLE001
-                            try:
-                                proc.kill()
-                            except OSError:
-                                pass
 
             def do_HEAD(self):
                 self._handle(body=False)
