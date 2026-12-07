@@ -225,6 +225,7 @@ class _EpisodeRowCard(QFrame):
     clicked = Signal(str)
     double_clicked = Signal(str)
     play_clicked = Signal(str)
+    play_pc_clicked = Signal(str)
     context_requested = Signal(str, object)
 
     def __init__(self, ep: dict, ep_num: int, series_title: str, lang: str = "ro", theme_id: str = "default", parent=None):
@@ -328,7 +329,19 @@ class _EpisodeRowCard(QFrame):
         mid.addLayout(meta_row)
         row.addLayout(mid, 1)
 
-        # Right: 1-click Play button
+        # Right: 1-click Play on TV + Play on PC buttons
+        pc_btn = QPushButton("PC")
+        pc_btn.setFixedHeight(34)
+        pc_btn.setMinimumWidth(42)
+        pc_btn.setCursor(Qt.PointingHandCursor)
+        pc_btn.setToolTip(i18n.tr(lang, "play_pc_tip"))
+        pc_btn.setStyleSheet(
+            f"QPushButton {{ background: {c['btn']}; color: {c['text']}; border: 1px solid {c['btn_border']}; border-radius: 17px; padding: 0 10px; font-weight: 700; font-size: 8.5pt; }}"
+            f"QPushButton:hover {{ background: {c['btn_hover']}; border-color: {c['primary_a']}; }}"
+        )
+        pc_btn.clicked.connect(lambda: self.play_pc_clicked.emit(self.path))
+        row.addWidget(pc_btn)
+
         play_btn = QPushButton()
         play_btn.setFixedSize(34, 34)
         play_btn.setCursor(Qt.PointingHandCursor)
@@ -378,6 +391,7 @@ class PosterGridView(QWidget):
 
     item_selected = Signal(str)
     item_activated = Signal(str)
+    item_play_pc = Signal(str)
     item_context_menu = Signal(str, object)
 
     def __init__(self, parent=None):
@@ -697,6 +711,7 @@ class PosterGridView(QWidget):
                 card.set_selected(True)
             card.clicked.connect(self._on_ep_card_click)
             card.play_clicked.connect(self.item_activated.emit)
+            card.play_pc_clicked.connect(self.item_play_pc.emit)
             card.context_requested.connect(self.item_context_menu.emit)
             row_item = QListWidgetItem(self.ep_list)
             row_item.setData(Qt.UserRole, ep["path"])

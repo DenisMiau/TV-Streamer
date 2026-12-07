@@ -503,6 +503,7 @@ class MainWindow(QMainWindow):
         self.poster_grid = PosterGridView()
         self.poster_grid.item_selected.connect(self._select_path)
         self.poster_grid.item_activated.connect(lambda p: self._select_path(p, auto_play=True))
+        self.poster_grid.item_play_pc.connect(self.play_on_pc)
         self.poster_grid.item_context_menu.connect(self._show_path_context_menu)
         self.lib_stack.addWidget(self.poster_grid)
 
@@ -3096,10 +3097,11 @@ class MainWindow(QMainWindow):
         self.play_btn.setEnabled(bool(self.selected_path and self.current_renderer))
         self.play_pc_btn.setEnabled(bool(self.selected_path))
 
-    def play_on_pc(self):
-        if not self.selected_path or not os.path.isfile(self.selected_path):
+    def play_on_pc(self, path=None):
+        target = path if isinstance(path, str) and path else self.selected_path
+        if not target or not os.path.isfile(target):
             return
-        path = self.selected_path
+        path = target
         vlc = shutil.which("vlc")
         if not vlc and os.name == "nt":
             for cand in (
@@ -3109,8 +3111,10 @@ class MainWindow(QMainWindow):
                 if os.path.isfile(cand):
                     vlc = cand
                     break
-        sub = self.sub_combo.currentData() or ("none",)
-        ext_srt = sub[1] if sub[0] == "external" and len(sub) > 1 and os.path.isfile(sub[1]) else ""
+        ext_srt = ""
+        if path == self.selected_path:
+            sub = self.sub_combo.currentData() or ("none",)
+            ext_srt = sub[1] if sub[0] == "external" and len(sub) > 1 and os.path.isfile(sub[1]) else ""
         try:
             if vlc:
                 cmd = [vlc, path]
