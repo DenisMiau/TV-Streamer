@@ -478,6 +478,11 @@ class MainWindow(QMainWindow):
         self.sort_combo.currentIndexChanged.connect(self._sort_changed)
         filter_row.addWidget(self.sort_combo)
 
+        self.col_combo = QComboBox()
+        self.col_combo.currentIndexChanged.connect(self._on_collection_filter_changed)
+        self.col_combo.hide()
+        filter_row.addWidget(self.col_combo)
+
         self.unwatched_check = QCheckBox()
         self.unwatched_check.setChecked(bool(self.settings.get("unwatched_only", False)))
         self.unwatched_check.toggled.connect(self._unwatched_changed)
@@ -564,9 +569,22 @@ class MainWindow(QMainWindow):
         df = QVBoxLayout(self.dl_frame)
         df.setContentsMargins(10, 8, 10, 8)
         df.setSpacing(6)
+        dl_hdr = QHBoxLayout()
+        dl_hdr.setSpacing(8)
         self.dl_title_lbl = QLabel()
         self.dl_title_lbl.setStyleSheet("font-weight: 700; font-size: 9.5pt;")
-        df.addWidget(self.dl_title_lbl)
+        dl_hdr.addWidget(self.dl_title_lbl)
+        dl_hdr.addStretch()
+        self.dl_limit_lbl = QLabel()
+        self.dl_limit_lbl.setStyleSheet("color: #9aa4b2; font-size: 8.5pt;")
+        dl_hdr.addWidget(self.dl_limit_lbl)
+        self.dl_limit_combo = QComboBox()
+        self.dl_limit_combo.setStyleSheet("padding: 2px 6px; font-size: 8.4pt;")
+        for val in (0.0, 1.0, 2.0, 5.0, 10.0, 20.0, 50.0, "custom"):
+            self.dl_limit_combo.addItem(str(val), val)
+        self.dl_limit_combo.currentIndexChanged.connect(self._on_dl_limit_changed)
+        dl_hdr.addWidget(self.dl_limit_combo)
+        df.addLayout(dl_hdr)
         self.dl_items_layout = QVBoxLayout()
         self.dl_items_layout.setSpacing(5)
         df.addLayout(self.dl_items_layout)
@@ -1059,6 +1077,9 @@ class MainWindow(QMainWindow):
         self.queue_label.setText(self.t("queue_title"))
         self.q_clear_btn.setText(self.t("queue_clear"))
         self.dl_title_lbl.setText(self.t("dl_active_title"))
+        self.dl_limit_lbl.setText(self.t("dl_limit_lbl"))
+        self._refresh_dl_limit_combo()
+        self._refresh_collection_combo()
         self.dl_shutdown_chk.setText(self.t("dl_shutdown_chk"))
         self.sleep_label.setText(self.t("sleep_timer_label"))
         for i, key in enumerate(("sleep_off", "sleep_15", "sleep_30", "sleep_45", "sleep_60", "sleep_90", "sleep_end")):
@@ -1996,13 +2017,69 @@ class MainWindow(QMainWindow):
     def _sync_builtin_torrent_engine(self):
         if torrent_engine.is_available():
             snap = dict(self.settings)
+
+            def _after_start(_):
+                lim = float(self.settings.get("dl_speed_limit_mbps") or 0.0)
+                if lim > 0:
+                    self.run(self.bandwidth.set_download_limit, dict(self.settings), lim, done=lambda _: None, failed=lambda _: None)
+
             self.run(
                 torrent_engine.get_engine().ensure_started,
                 snap.get("bt_download_dir", ""),
                 snap,
-                done=lambda _: None,
+                done=_after_start,
                 failed=lambda msg: log.warning("Built-in torrent engine start failed: %s", msg),
             )
+
+    def _refresh_dl_limit_combo(self):
+        cur = float(self.settings.get("dl_speed_limit_mbps") or 0.0)
+        self.dl_limit_combo.blockSignals(True)
+        self.dl_limit_combo.clear()
+        presets = [0.0, 1.0, 2.0, 5.0, 10.0, 20.0, 50.0]
+        if cur > 0 and cur not in presets:
+            presets.append(cur)
+            presets.sort()
+        for v in presets:
+            lbl = self.t("dl_limit_unlimited") if v == 0.0 else f"{v:g} MB/s"
+            self.dl_limit_combo.addItem(lbl, v)
+        self.dl_limit_combo.addItem(self.t("dl_limit_custom"), "custom")
+        idx = self.dl_limit_combo.findData(cur)
+        self.dl_limit_combo.setCurrentIndex(max(0, idx))
+        self.dl_limit_combo.blockSignals(False)
+
+    def _on_dl_limit_changed(self):
+        val = self.dl_limit_combo.currentData()
+        if val == "custom":
+            cur = float(self.settings.get("dl_speed_limit_mbps") or 0.0)
+            num, ok = QInputDialog.getDouble(
+                self, self.t("dl_limit_lbl"), self.t("dl_limit_prompt"), cur, 0.0, 1000.0, 1
+            )
+            if not ok:
+                self._refresh_dl_limit_combo()
+                return
+            val = round(float(num), 1)
+        mb = max(0.0, float(val or 0.0))
+        self.settings["dl_speed_limit_mbps"] = mb
+        self.save_settings()
+        self._refresh_dl_limit_combo()
+        self.run(self.bandwidth.set_download_limit, dict(self.settings), mb, done=lambda _: None, failed=lambda _: None)
+
+    def _refresh_collection_combo(self):
+        cols = sorted((self.settings.get("collections") or {}).keys())
+        prev = self.col_combo.currentData() if self.col_combo.count() else ""
+        self.col_combo.blockSignals(True)
+        self.col_combo.clear()
+        self.col_combo.addItem(self.t("col_all"), "")
+        for c_name in cols:
+            n = len((self.settings.get("collections") or {}).get(c_name) or [])
+            self.col_combo.addItem(f"📚 {c_name} ({n})", c_name)
+        idx = self.col_combo.findData(prev)
+        self.col_combo.setCurrentIndex(max(0, idx))
+        self.col_combo.setVisible(bool(cols))
+        self.col_combo.blockSignals(False)
+
+    def _on_collection_filter_changed(self):
+        self._rebuild_poster_grid()
 
     def _launch_torrent(self, path):
         try:
@@ -2252,6 +2329,10 @@ class MainWindow(QMainWindow):
         theme_id = self.settings.get("ui_theme", "default")
 
         files = list(self._all_library_files)
+        active_col = self.col_combo.currentData() if self.col_combo.count() else ""
+        if active_col:
+            col_set = {os.path.normcase(p) for p in ((self.settings.get("collections") or {}).get(active_col) or [])}
+            files = [p for p in files if os.path.normcase(p) in col_set]
         if sort_newest:
             files.sort(key=lambda p: os.path.getmtime(p) if os.path.isfile(p) else 0, reverse=True)
 
@@ -2462,6 +2543,14 @@ class MainWindow(QMainWindow):
             return
         menu = QMenu(self)
         act_q = menu.addAction(self.t("queue_add"))
+        col_menu = menu.addMenu(self.t("col_add_menu"))
+        col_actions = {}
+        for cname in sorted((self.settings.get("collections") or {}).keys()):
+            col_actions[col_menu.addAction(f"📚 {cname}")] = ("add", cname)
+        act_new_col = col_menu.addAction(self.t("col_new_item"))
+        in_cols = config.collections_for_path(self.settings, path)
+        for cname in in_cols:
+            col_actions[menu.addAction(self.t("col_rem_menu", name=cname))] = ("rem", cname)
         menu.addSeparator()
         watched = self.settings.setdefault("watched", [])
         norm = os.path.normcase(path)
@@ -2480,6 +2569,22 @@ class MainWindow(QMainWindow):
         chosen = menu.exec(global_pos)
         if chosen == act_q:
             self._add_to_queue(path)
+        elif chosen == act_new_col:
+            cname, ok = QInputDialog.getText(self, self.t("col_new_title"), self.t("col_new_prompt"))
+            if ok and cname.strip():
+                config.add_to_collection(self.settings, cname.strip(), path)
+                self.save_settings()
+                self._refresh_collection_combo()
+        elif chosen in col_actions:
+            act_kind, cname = col_actions[chosen]
+            if act_kind == "add":
+                config.add_to_collection(self.settings, cname, path)
+            else:
+                config.remove_from_collection(self.settings, cname, path)
+            self.save_settings()
+            self._refresh_collection_combo()
+            if self.col_combo.currentData():
+                self._rebuild_poster_grid()
         elif chosen == act_w:
             watched_at = self.settings.setdefault("watched_at", {})
             if is_watched:

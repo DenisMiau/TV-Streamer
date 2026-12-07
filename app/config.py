@@ -50,6 +50,8 @@ DEFAULTS = {
     "profiles": {},         # profile_name -> {positions, watched, watched_at, recent}
     "iptv_playlists": [],   # list of {name, source}
     "iptv_favorites": [],   # list of favorite channel URLs
+    "collections": {},      # collection_name -> list of video file paths
+    "dl_speed_limit_mbps": 0.0,  # 0 = unlimited; manual download speed limit in MB/s
     "library_sort": "name",
     "library_view": "grid",
     "unwatched_only": False,
@@ -390,3 +392,42 @@ def check_disk_space(target_dir: str, required_gb: float, margin_gb: float = 2.0
     if required_gb <= 0:
         return True, free_gb
     return (free_gb >= float(required_gb) + float(margin_gb)), free_gb
+
+
+def add_to_collection(settings: dict, col_name: str, path: str) -> str:
+    clean = (col_name or "").strip()[:40]
+    if not clean or not path:
+        return ""
+    cols = settings.setdefault("collections", {})
+    if not isinstance(cols, dict):
+        cols = {}
+        settings["collections"] = cols
+    items = list(cols.get(clean) or [])
+    norm = os.path.normcase(path)
+    if not any(os.path.normcase(x) == norm for x in items):
+        items.append(path)
+    cols[clean] = items
+    return clean
+
+
+def remove_from_collection(settings: dict, col_name: str, path: str) -> bool:
+    cols = settings.get("collections")
+    if not isinstance(cols, dict) or col_name not in cols:
+        return False
+    norm = os.path.normcase(path)
+    new_items = [x for x in (cols.get(col_name) or []) if os.path.normcase(x) != norm]
+    if len(new_items) == len(cols.get(col_name) or []):
+        return False
+    if new_items:
+        cols[col_name] = new_items
+    else:
+        cols.pop(col_name, None)
+    return True
+
+
+def collections_for_path(settings: dict, path: str) -> list[str]:
+    cols = settings.get("collections")
+    if not isinstance(cols, dict) or not path:
+        return []
+    norm = os.path.normcase(path)
+    return sorted(k for k, v in cols.items() if any(os.path.normcase(x) == norm for x in (v or [])))

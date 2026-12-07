@@ -397,6 +397,20 @@ class BandwidthManager:
     def _set_alt_speed_raw(self, url: str, enable: bool):
         self._transmission_rpc(url, "session-set", {"alt-speed-enabled": bool(enable)})
 
+    def set_download_limit(self, settings: dict, mbps: float) -> float:
+        """Set manual download speed limit in MB/s (0 = unlimited) on the built-in Transmission daemon."""
+        mb = max(0.0, float(mbps or 0.0))
+        url = self._builtin_url(settings, start=False)
+        if not url:
+            return mb
+        kbps = int(round(mb * 1000))
+        with self._lock:
+            self._transmission_rpc(url, "session-set", {
+                "speed-limit-down-enabled": kbps > 0,
+                "speed-limit-down": kbps if kbps > 0 else 0,
+            })
+        return mb
+
     def _transmission_rpc(self, base_url: str, method: str, arguments=None):
         rpc_url = base_url if base_url.endswith("/transmission/rpc") else base_url + "/transmission/rpc"
         body = {"method": method}

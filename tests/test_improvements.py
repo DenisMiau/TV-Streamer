@@ -1068,6 +1068,16 @@ javascript:alert(1)
     assert iptv.needs_ytdlp("https://tvr-1.lg.mncdn.com/tvr1/playlist.m3u8") is False
     assert "id=\"pageWatchlist\"" in HTML_PAGE and "async function loadWatchlist()" in HTML_PAGE
 
+    # Custom Collections helpers
+    cst = dict(config.DEFAULTS)
+    cst["collections"] = {}
+    assert config.add_to_collection(cst, "Marvel", r"D:\Movies\IronMan.mkv") == "Marvel"
+    assert config.add_to_collection(cst, "Marvel", r"D:\Movies\IronMan.mkv") == "Marvel"  # dedup
+    assert len(cst["collections"]["Marvel"]) == 1
+    assert config.collections_for_path(cst, r"D:\Movies\IronMan.mkv") == ["Marvel"]
+    assert config.remove_from_collection(cst, "Marvel", r"D:\Movies\IronMan.mkv") is True
+    assert "Marvel" not in cst["collections"]
+
 
 if __name__ == "__main__":
     test_lan_ip()
