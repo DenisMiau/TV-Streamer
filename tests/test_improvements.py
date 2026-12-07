@@ -861,6 +861,22 @@ def test_bug_report_dialog_and_privacy():
     assert "Subtitrare lipsa" in title and "Nu apare subtitrarea RO" in body and "Sony Bravia" in body
     dlg.close()
 
+    # Empty saved bug_report_key in user settings.json must NOT shadow bundled release key
+    orig_sf, orig_bd = config.SETTINGS_FILE, config._bundled_defaults_path
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            bfile = os.path.join(tmp, "default_settings.json")
+            ufile = os.path.join(tmp, "settings.json")
+            open(bfile, "w", encoding="utf-8").write(json.dumps({"bug_report_key": "bundled_key_ok"}))
+            open(ufile, "w", encoding="utf-8").write(json.dumps({"bug_report_key": "", "ui_language": "ro"}))
+            config._bundled_defaults_path = lambda: bfile
+            config.SETTINGS_FILE = ufile
+            loaded = config.load_settings()
+            assert loaded["bug_report_key"] == "bundled_key_ok"
+    finally:
+        config.SETTINGS_FILE = orig_sf
+        config._bundled_defaults_path = orig_bd
+
 
 if __name__ == "__main__":
     test_lan_ip()

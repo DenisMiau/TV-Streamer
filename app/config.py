@@ -80,7 +80,11 @@ def load_settings():
             pass
     try:
         with open(SETTINGS_FILE, encoding="utf-8") as f:
-            data.update(json.load(f))
+            user_data = json.load(f)
+        if isinstance(user_data, dict):
+            if not (user_data.get("bug_report_key") or "").strip() and data.get("bug_report_key"):
+                user_data.pop("bug_report_key", None)
+            data.update(user_data)
     except (OSError, ValueError):
         pass
     return data
