@@ -3,6 +3,7 @@ import logging
 import os
 import re
 import shutil
+import subprocess
 import sys
 import threading
 import time
@@ -26,9 +27,10 @@ from ..web_server import WebRemoteServer
 from . import icons
 from .bug_report_dialog import BugReportDialog, pop_pending_crash
 from .filelist_dialog import FileListDialog, _TrackedSeriesDialog as TrackedSeriesDialog
+from .iptv_dialog import LiveTVDialog
 from .library_views import BackdropBanner, HistoryView, PosterGridView, _round_pixmap
 from .onboarding import QuickSetupDialog, QuickTourOverlay
-from .popular_dialog import PopularDialog
+from .popular_dialog import PopularDialog, WatchlistDialog
 from .settings_dialog import QRDialog, SettingsDialog
 
 log = logging.getLogger(__name__)
@@ -232,6 +234,7 @@ class MainWindow(QMainWindow):
         self._poster_fetch_gen = 0
         self._quick_setup_dlg = None
         self._tour_overlay = None
+        self._auto_sub_tried = set()
 
         self.watcher = QFileSystemWatcher(self)
         self.rescan_timer = QTimer(self, singleShot=True, interval=1500, timeout=self._populate_library)
@@ -262,6 +265,7 @@ class MainWindow(QMainWindow):
         QTimer.singleShot(2500, self._run_auto_cleanup)
         QTimer.singleShot(4000, self._check_updates_auto)
         QTimer.singleShot(20000, self._check_tracked_series_bg)
+        QTimer.singleShot(25000, self._check_watchlist_bg)
 
     # ------------------------------------------------------------ helpers
     def t(self, key, /, **kwargs):
@@ -325,6 +329,12 @@ class MainWindow(QMainWindow):
         brand_row.addWidget(brand_txt, 1)
         sb.addLayout(brand_row)
 
+        self.profile_combo = QComboBox()
+        self.profile_combo.setCursor(Qt.PointingHandCursor)
+        self.profile_combo.setStyleSheet("padding: 4px 8px; font-size: 8.6pt; margin-bottom: 6px;")
+        self.profile_combo.currentIndexChanged.connect(self._on_profile_changed)
+        sb.addWidget(self.profile_combo)
+
         def nav_btn(slot, active=False):
             btn = QPushButton()
             btn.setObjectName("navBtn")
@@ -339,6 +349,8 @@ class MainWindow(QMainWindow):
         self.popular_btn = nav_btn(self.open_popular_dialog)
         self.fl_btn = nav_btn(lambda: self.open_filelist_search())
         self.nav_tracked_btn = nav_btn(self.open_tracked_series)
+        self.nav_watchlist_btn = nav_btn(self.open_watchlist)
+        self.nav_iptv_btn = nav_btn(self.open_live_tv)
         self.nav_hist_btn = nav_btn(lambda: self._switch_page("history"))
         sb.addStretch()
 
@@ -636,6 +648,8 @@ class MainWindow(QMainWindow):
         self.resume_check.hide()
         d.addWidget(self.resume_check)
 
+        play_row = QHBoxLayout()
+        play_row.setSpacing(8)
         self.play_btn = QPushButton()
         self.play_btn.setObjectName("playButton")
         self.play_btn.setCursor(Qt.PointingHandCursor)
@@ -643,7 +657,16 @@ class MainWindow(QMainWindow):
         self.play_btn.setMinimumHeight(48)
         self.play_btn.setEnabled(False)
         self.play_btn.clicked.connect(self.play_selected)
-        d.addWidget(self.play_btn)
+        play_row.addWidget(self.play_btn, 1)
+
+        self.play_pc_btn = QPushButton()
+        self.play_pc_btn.setCursor(Qt.PointingHandCursor)
+        self.play_pc_btn.setIconSize(QSize(16, 16))
+        self.play_pc_btn.setMinimumHeight(48)
+        self.play_pc_btn.setEnabled(False)
+        self.play_pc_btn.clicked.connect(self.play_on_pc)
+        play_row.addWidget(self.play_pc_btn)
+        d.addLayout(play_row)
 
         prog_row = QHBoxLayout()
         self.progress = QProgressBar()
@@ -857,6 +880,8 @@ class MainWindow(QMainWindow):
         self.popular_btn.setIcon(icons.icon("popular", mu, 17))
         self.fl_btn.setIcon(icons.icon("search", mu, 17))
         self.nav_tracked_btn.setIcon(icons.icon("bell", mu, 17))
+        self.nav_watchlist_btn.setIcon(icons.icon("bookmark", mu, 17))
+        self.nav_iptv_btn.setIcon(icons.icon("tv", mu, 17))
         self.nav_hist_btn.setIcon(icons.icon("history", mu, 17))
         self.folders_btn.setIcon(icons.icon("folder", mu, 17))
         self.qr_btn.setIcon(icons.icon("qr", mu, 17))
@@ -868,6 +893,7 @@ class MainWindow(QMainWindow):
         self.view_list_btn.setIcon(icons.icon("list", fg if self._view_mode == "list" else mu, 15))
         self.quick_translate_btn.setIcon(icons.icon("globe", fg, 15))
         self.play_btn.setIcon(icons.icon("play", "#ffffff", 18))
+        self.play_pc_btn.setIcon(icons.icon("monitor", fg, 16))
         self.pp_btn.setIcon(icons.icon("pause" if self.last_state in ("PLAYING", "TRANSITIONING") else "play", fg, 16))
         self.stop_btn.setIcon(icons.icon("stop", fg, 15))
         self.mute_btn.setIcon(icons.icon("mute" if self.mute_btn.isChecked() else "volume", fg, 16))
@@ -925,6 +951,9 @@ class MainWindow(QMainWindow):
     def _apply_language(self):
         self.nav_lib_btn.setText("  " + self.t("nav_library"))
         self._update_tracked_nav_label()
+        self._update_watchlist_nav_label()
+        self.nav_iptv_btn.setText("  " + self.t("nav_iptv"))
+        self._refresh_profile_combo()
         self.nav_hist_btn.setText("  " + self.t("nav_history"))
         self.fl_btn.setText("  " + self.t("fl_btn_friendly").lstrip("🔍🔎 "))
         self.fl_btn.setToolTip(filelist.provider_label(self.settings))
@@ -974,6 +1003,8 @@ class MainWindow(QMainWindow):
         self.drop_hint.setText(self.t("hint_drop"))
         self.shortcuts_hint.setText(self.t("shortcuts_hint"))
         self.play_btn.setText("  " + self.t("play_on_tv"))
+        self.play_pc_btn.setText(" " + self.t("play_pc_btn"))
+        self.play_pc_btn.setToolTip(self.t("play_pc_tip"))
         if hasattr(self, "tray_show_act"):
             self.tray_show_act.setText(self.t("tray_show"))
             self.tray_pp_act.setText(self.t("tip_play_pause"))
@@ -998,6 +1029,143 @@ class MainWindow(QMainWindow):
         n = len(self.settings.get("tracked_series") or [])
         base = self.t("nav_tracked")
         self.nav_tracked_btn.setText(f"  {base} ({n})" if n else f"  {base}")
+
+    def _update_watchlist_nav_label(self):
+        wl = self.settings.get("watchlist") or []
+        n = len(wl)
+        avail = sum(1 for x in wl if x.get("available"))
+        base = self.t("nav_watchlist")
+        if avail:
+            self.nav_watchlist_btn.setText(f"  {base} ({n} · {avail}✓)")
+        elif n:
+            self.nav_watchlist_btn.setText(f"  {base} ({n})")
+        else:
+            self.nav_watchlist_btn.setText(f"  {base}")
+
+    def open_watchlist(self):
+        WatchlistDialog(
+            self.settings, self.lang,
+            on_search_filelist=self.open_filelist_search,
+            on_changed=self._update_watchlist_nav_label,
+            parent=self,
+        ).exec()
+        self._update_watchlist_nav_label()
+
+    def open_live_tv(self):
+        LiveTVDialog(
+            self.settings, self.lang,
+            on_play_tv=self.play_live_stream,
+            parent=self,
+        ).exec()
+
+    def play_live_stream(self, stream_url: str, title: str):
+        r = self.current_renderer
+        if not r:
+            QMessageBox.information(self, config.APP_NAME, self.t("msg_no_tv"))
+            return
+        if not transcoder.ffmpeg_path():
+            QMessageBox.warning(self, config.APP_NAME, self.t("iptv_no_ffmpeg"))
+            return
+        entry = self.server.publish_live(stream_url, title)
+        local_ip = dlna.local_ip_towards(r.ip)
+        url, didl = self.server.didl_live(entry, local_ip)
+        self.playing_path = None
+        self._user_stopped = False
+        self.status(self.t("status_sending", tv=r.name))
+        self.now_label.setText(self.t("iptv_live_now", name=title))
+        self.mini_poster.hide()
+        self._set_controls_enabled(True)
+        self.seek_slider.setEnabled(False)
+
+        def done(_):
+            self.status(self.t("iptv_live_now", name=title))
+            if not self.poll_timer.isActive():
+                self.poll_timer.start()
+
+        def failed(msg):
+            self.server.stop_live()
+            self.status(self.t("status_play_failed", msg=msg), error=True)
+
+        self.run(r.load, url, didl, done=done, failed=failed)
+
+    def _check_watchlist_bg(self):
+        if not self.settings.get("watchlist") or not filelist.is_configured(self.settings):
+            return
+
+        def done(newly):
+            if newly:
+                self.save_settings()
+                self._update_watchlist_nav_label()
+                prov = filelist.provider_label(self.settings)
+                for item in newly:
+                    msg = self.t("wl_notify_avail", prov=prov, title=item.get("title", ""))
+                    self.status(msg)
+                    if hasattr(self, "tray") and self.tray.isVisible():
+                        self.tray.showMessage(config.APP_NAME, msg, self._app_icon, 7000)
+
+        self.run(filelist.check_watchlist, self.settings, done=done, failed=lambda _: None)
+
+    def _refresh_profile_combo(self):
+        self.profile_combo.blockSignals(True)
+        self.profile_combo.clear()
+        active = (self.settings.get("active_profile") or "").strip()
+        self.profile_combo.addItem(f"👤  {self.t('profile_default')}", ("profile", ""))
+        for p in config.list_profiles(self.settings):
+            self.profile_combo.addItem(f"👤  {p}", ("profile", p))
+        self.profile_combo.addItem(self.t("profile_new"), ("new", ""))
+        if active:
+            self.profile_combo.addItem(f"🗑  {self.t('profile_manage')}", ("delete", active))
+        idx = self.profile_combo.findData(("profile", active))
+        self.profile_combo.setCurrentIndex(max(0, idx))
+        self.profile_combo.blockSignals(False)
+
+    def _on_profile_changed(self, idx):
+        data = self.profile_combo.itemData(idx)
+        if not data:
+            return
+        kind, val = data
+        if kind == "new":
+            name, ok = QInputDialog.getText(self, self.t("profile_new_title"), self.t("profile_new_prompt"))
+            name = (name or "").strip()
+            if ok and name:
+                created = config.create_profile(self.settings, name)
+                self.save_settings()
+                self.status(self.t("profile_switched", name=created))
+                self._after_profile_switch()
+            else:
+                self._refresh_profile_combo()
+        elif kind == "delete":
+            ans = QMessageBox.question(
+                self, self.t("profile_del_title"), self.t("profile_del_confirm", name=val),
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
+            )
+            if ans == QMessageBox.Yes and config.delete_profile(self.settings, val):
+                self.save_settings()
+                self.status(self.t("profile_switched", name=self.t("profile_default")))
+                self._after_profile_switch()
+            else:
+                self._refresh_profile_combo()
+        elif kind == "profile":
+            if val != (self.settings.get("active_profile") or "").strip():
+                config.switch_profile(self.settings, val)
+                self.save_settings()
+                disp = val or self.t("profile_default")
+                self.status(self.t("profile_switched", name=disp))
+                self._after_profile_switch()
+
+    def _after_profile_switch(self):
+        self._refresh_profile_combo()
+        self._populate_library()
+        if self.main_stack.currentIndex() == 1:
+            self.history_view.populate(
+                self.settings, self.lang, pretty_name, fmt,
+                theme_id=self.settings.get("ui_theme", "default"),
+            )
+        if self.selected_path:
+            pos = self.settings.get("positions", {}).get(self.selected_path, 0)
+            self.resume_check.setVisible(pos > 0)
+            self.resume_check.setChecked(pos > 0)
+            self.resume_check.setText(self.t("resume_from", time=fmt(pos)))
 
     def open_tracked_series(self):
         dlg = TrackedSeriesDialog(
@@ -1548,6 +1716,13 @@ class MainWindow(QMainWindow):
         bind("Down", lambda: self._nudge_volume(-5), skip_if_typing=True)
         bind("M", self._toggle_mute_shortcut, skip_if_typing=True)
         bind("Escape", self.stop, skip_if_typing=True)
+        # Hardware Keyboard Media Keys
+        for mk in (Qt.Key_MediaTogglePlayPause, Qt.Key_MediaPlay, Qt.Key_MediaPause):
+            bind(mk, self.toggle_pause, skip_if_typing=False)
+        bind(Qt.Key_MediaStop, self.stop, skip_if_typing=False)
+        bind(Qt.Key_VolumeUp, lambda: self._nudge_volume(5), skip_if_typing=False)
+        bind(Qt.Key_VolumeDown, lambda: self._nudge_volume(-5), skip_if_typing=False)
+        bind(Qt.Key_VolumeMute, self._toggle_mute_shortcut, skip_if_typing=False)
 
     def _nudge_volume(self, delta):
         if not self.current_renderer:
@@ -1698,6 +1873,7 @@ class MainWindow(QMainWindow):
 
     def open_popular_dialog(self):
         PopularDialog(self.settings, self.lang, on_search_filelist=self.open_filelist_search, parent=self).exec()
+        self._update_watchlist_nav_label()
 
     # ------------------------------------------------------------ library
     def add_folder(self):
@@ -2471,10 +2647,42 @@ class MainWindow(QMainWindow):
                 best = min(scored)[1]
         self.sub_combo.setCurrentIndex(best)
         self._update_quick_translate_btn()
+        if (
+            best == 0
+            and self.settings.get("auto_sub_ro", True)
+            and path not in self._auto_sub_tried
+        ):
+            prov, sub_key = opensubtitles.active_credentials(self.settings)
+            if sub_key:
+                self._auto_sub_tried.add(path)
+                self._auto_fetch_preferred_sub(path, pref or "rum", prov, sub_key)
         if self._pending_autoplay_path == path:
             self._pending_autoplay_path = None
             if self.current_renderer:
                 self.play_selected()
+
+    def _auto_fetch_preferred_sub(self, path: str, pref_lang: str, prov: str, api_key: str):
+        def work():
+            hits = opensubtitles.search(path, api_key, lang_code=pref_lang, provider=prov)
+            if not hits:
+                return None
+            top = hits[0]
+            stem = os.path.splitext(path)[0]
+            short = "ro" if pref_lang in ("rum", "ron", "ro") else pref_lang[:2]
+            dest = f"{stem}.{short}.srt"
+            opensubtitles.download_srt(top["file_id"], api_key, dest)
+            return dest
+
+        def done(dest):
+            if not dest or not os.path.isfile(dest) or path != self.selected_path:
+                return
+            label = f"{self.t('external_sub', name=os.path.basename(dest))}  [{language_name(pref_lang)}]"
+            self.sub_combo.addItem(label, ("external", dest, pref_lang))
+            self.sub_combo.setCurrentIndex(self.sub_combo.count() - 1)
+            self._update_quick_translate_btn()
+            self.status(self.t("sub_downloaded", name=os.path.basename(dest)))
+
+        self.run(work, done=done, failed=lambda _: None)
 
     def _audio_changed(self):
         a = self.audio_combo.currentData()
@@ -2763,6 +2971,35 @@ class MainWindow(QMainWindow):
 
     def _update_play_button(self):
         self.play_btn.setEnabled(bool(self.selected_path and self.current_renderer))
+        self.play_pc_btn.setEnabled(bool(self.selected_path))
+
+    def play_on_pc(self):
+        if not self.selected_path or not os.path.isfile(self.selected_path):
+            return
+        path = self.selected_path
+        vlc = shutil.which("vlc")
+        if not vlc and os.name == "nt":
+            for cand in (
+                r"C:\Program Files\VideoLAN\VLC\vlc.exe",
+                r"C:\Program Files (x86)\VideoLAN\VLC\vlc.exe",
+            ):
+                if os.path.isfile(cand):
+                    vlc = cand
+                    break
+        sub = self.sub_combo.currentData() or ("none",)
+        ext_srt = sub[1] if sub[0] == "external" and len(sub) > 1 and os.path.isfile(sub[1]) else ""
+        try:
+            if vlc:
+                cmd = [vlc, path]
+                if ext_srt:
+                    cmd.append(f"--sub-file={ext_srt}")
+                subprocess.Popen(cmd, close_fds=True)
+            elif os.name == "nt":
+                os.startfile(path)
+            else:
+                webbrowser.open(path)
+        except Exception as e:  # noqa: BLE001
+            self.status(self.t("status_error", msg=e), error=True)
 
     # ------------------------------------------------------------ playback
     def play_selected(self):
@@ -3161,6 +3398,7 @@ class MainWindow(QMainWindow):
             self._command(r.play, msg=self.t("status_resumed"))
 
     def stop(self):
+        self.server.stop_live()
         r = self.current_renderer
         if r:
             self._user_stopped = True

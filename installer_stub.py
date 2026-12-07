@@ -8,9 +8,14 @@ import time
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 import zipfile
+try:
+    import winreg
+except ImportError:
+    winreg = None
 
 APP_NAME = "TV Streamer"
 EXE_NAME = "TV Streamer.exe"
+UNINSTALL_REG_PATH = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\TV Streamer"
 CREATE_NO_WINDOW = 0x08000000
 
 # Make the window crisp on 125%/150%/200% Windows DPI displays
@@ -69,6 +74,109 @@ def _stop_running_app():
             )
         except Exception:
             pass
+
+
+def _write_uninstall_script(dest: str) -> str:
+    """Write a self-contained PowerShell uninstaller inside the install directory."""
+    ps_path = os.path.join(dest, "uninstall.ps1")
+    safe_dest = dest.replace("'", "''")
+    script = f"""$ErrorActionPreference = 'SilentlyContinue'
+Add-Type -AssemblyName System.Windows.Forms
+
+$confirm = [System.Windows.Forms.MessageBox]::Show(
+    "Sigur vrei sa dezinstalezi TV Streamer?",
+    "Dezinstalare TV Streamer",
+    [System.Windows.Forms.MessageBoxButtons]::YesNo,
+    [System.Windows.Forms.MessageBoxIcon]::Question
+)
+if ($confirm -ne [System.Windows.Forms.DialogResult]::Yes) {{ exit 0 }}
+
+$delData = [System.Windows.Forms.MessageBox]::Show(
+    "Vrei sa stergi si setarile personale, istoricul si cache-ul aplicatiei?",
+    "Dezinstalare TV Streamer",
+    [System.Windows.Forms.MessageBoxButtons]::YesNo,
+    [System.Windows.Forms.MessageBoxIcon]::Question
+)
+
+# 1. Stop running app & built-in Transmission daemon
+foreach ($p in @('TV Streamer', 'transmission-daemon')) {{
+    Get-Process -Name $p | Stop-Process -Force
+}}
+Start-Sleep -Milliseconds 600
+
+# 2. Remove Desktop & Start Menu shortcuts
+foreach ($sf in @('Desktop', 'Programs')) {{
+    $lnk = Join-Path ([Environment]::GetFolderPath($sf)) 'TV Streamer.lnk'
+    if (Test-Path -LiteralPath $lnk) {{ Remove-Item -LiteralPath $lnk -Force }}
+}}
+
+# 3. Remove Windows autostart & Uninstall registry entries
+Remove-ItemProperty -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run' -Name 'TVStreamer' -Force
+Remove-Item -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\TV Streamer' -Recurse -Force
+
+# 4. Optionally remove user settings & cache
+if ($delData -eq [System.Windows.Forms.DialogResult]::Yes) {{
+    $dataDir = Join-Path $env:LOCALAPPDATA 'TVStreamer'
+    if (Test-Path -LiteralPath $dataDir) {{ Remove-Item -LiteralPath $dataDir -Recurse -Force }}
+}}
+
+# 5. Remove install directory cleanly after this script exits
+$appDir = '{safe_dest}'
+if ($appDir -and (Test-Path -LiteralPath $appDir)) {{
+    Start-Process -FilePath 'cmd.exe' -ArgumentList ('/c ping -n 2 127.0.0.1 >NUL & rmdir /S /Q "' + $appDir + '"') -WindowStyle Hidden
+}}
+
+[System.Windows.Forms.MessageBox]::Show(
+    "TV Streamer a fost dezinstalat cu succes.",
+    "Dezinstalare TV Streamer",
+    [System.Windows.Forms.MessageBoxButtons]::OK,
+    [System.Windows.Forms.MessageBoxIcon]::Information
+) | Out-Null
+"""
+    with open(ps_path, "w", encoding="utf-8") as fh:
+        fh.write(script)
+    return ps_path
+
+
+def _register_uninstaller(dest: str, exe_path: str) -> None:
+    """Register TV Streamer in Windows Settings -> Installed Apps (HKCU, zero UAC)."""
+    if winreg is None:
+        return
+    ps_path = _write_uninstall_script(dest)
+    total_kb = 0
+    try:
+        for root, _, files in os.walk(dest):
+            for fn in files:
+                try:
+                    total_kb += os.path.getsize(os.path.join(root, fn))
+                except OSError:
+                    pass
+        total_kb = max(1, total_kb // 1024)
+    except OSError:
+        total_kb = 150000
+
+    ver = "1.0.3"
+    try:
+        from app.version import APP_VERSION
+        ver = APP_VERSION
+    except Exception:
+        pass
+
+    uninstall_cmd = f'powershell.exe -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File "{ps_path}"'
+    try:
+        with winreg.CreateKey(winreg.HKEY_CURRENT_USER, UNINSTALL_REG_PATH) as key:
+            winreg.SetValueEx(key, "DisplayName", 0, winreg.REG_SZ, APP_NAME)
+            winreg.SetValueEx(key, "DisplayVersion", 0, winreg.REG_SZ, ver)
+            winreg.SetValueEx(key, "Publisher", 0, winreg.REG_SZ, "DenisMiau")
+            winreg.SetValueEx(key, "DisplayIcon", 0, winreg.REG_SZ, f"{exe_path},0")
+            winreg.SetValueEx(key, "InstallLocation", 0, winreg.REG_SZ, dest)
+            winreg.SetValueEx(key, "UninstallString", 0, winreg.REG_SZ, uninstall_cmd)
+            winreg.SetValueEx(key, "URLInfoAbout", 0, winreg.REG_SZ, "https://github.com/DenisMiau/TV-Streamer")
+            winreg.SetValueEx(key, "NoModify", 0, winreg.REG_DWORD, 1)
+            winreg.SetValueEx(key, "NoRepair", 0, winreg.REG_DWORD, 1)
+            winreg.SetValueEx(key, "EstimatedSize", 0, winreg.REG_DWORD, int(total_kb))
+    except OSError:
+        pass
 
 
 class InstallerApp:
@@ -241,6 +349,9 @@ class InstallerApp:
 
             if self.startmenu_var.get():
                 _create_shortcut(f"{APP_NAME}.lnk", exe_path, dest, special_folder="Programs")
+
+            self._set_status("Se înregistrează în Windows Apps…", 97)
+            _register_uninstaller(dest, exe_path)
 
             self._set_status("Instalare completă! 🎉", 100)
 

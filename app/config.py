@@ -44,6 +44,12 @@ DEFAULTS = {
     "bt_download_dir": "",
     "bt_series_dir": "",
     "tracked_series": [],
+    "watchlist": [],        # list of {key, title, year, media_type, imdb_id, tmdb_id, available}
+    "auto_sub_ro": False,   # Auto-fetch/translate Romanian subtitles when none exist locally
+    "active_profile": "",   # "" = Default/Principal profile, or custom profile name
+    "profiles": {},         # profile_name -> {positions, watched, watched_at, recent}
+    "iptv_playlists": [],   # list of {name, source}
+    "iptv_favorites": [],   # list of favorite channel URLs
     "library_sort": "name",
     "library_view": "grid",
     "unwatched_only": False,
@@ -299,3 +305,88 @@ def media_badges(path: str) -> list[str]:
     except OSError:
         pass
     return badges
+
+
+# ------------------------------------------------------------ profiles & disk space
+_PROFILE_KEYS = ("positions", "watched", "watched_at", "recent")
+
+
+def list_profiles(settings: dict) -> list[str]:
+    """Return sorted list of custom profile names ('' represents the Default profile)."""
+    profs = settings.get("profiles")
+    if not isinstance(profs, dict):
+        return []
+    return sorted(k for k in profs.keys() if k)
+
+
+def _snapshot_profile_state(settings: dict) -> dict:
+    return {
+        "positions": dict(settings.get("positions") or {}),
+        "watched": list(settings.get("watched") or []),
+        "watched_at": dict(settings.get("watched_at") or {}),
+        "recent": list(settings.get("recent") or []),
+    }
+
+
+def switch_profile(settings: dict, target_name: str) -> str:
+    """Save current profile's watch state and switch to target_name ('' = Default)."""
+    target = (target_name or "").strip()
+    current = (settings.get("active_profile") or "").strip()
+    profs = settings.setdefault("profiles", {})
+    if not isinstance(profs, dict):
+        profs = {}
+        settings["profiles"] = profs
+    if target == current:
+        return current
+    profs[current] = _snapshot_profile_state(settings)
+    nxt = profs.get(target) or {}
+    settings["positions"] = dict(nxt.get("positions") or {})
+    settings["watched"] = list(nxt.get("watched") or [])
+    settings["watched_at"] = dict(nxt.get("watched_at") or {})
+    settings["recent"] = list(nxt.get("recent") or [])
+    settings["active_profile"] = target
+    return target
+
+
+def create_profile(settings: dict, name: str) -> str:
+    """Create a new empty profile and switch to it."""
+    clean = (name or "").strip()[:32]
+    if not clean:
+        raise ValueError("Empty profile name.")
+    profs = settings.setdefault("profiles", {})
+    if clean not in profs:
+        profs[clean] = {"positions": {}, "watched": [], "watched_at": {}, "recent": []}
+    return switch_profile(settings, clean)
+
+
+def delete_profile(settings: dict, name: str) -> bool:
+    """Delete a custom profile (cannot delete Default ''). Switches to Default if active."""
+    clean = (name or "").strip()
+    if not clean:
+        return False
+    if (settings.get("active_profile") or "").strip() == clean:
+        switch_profile(settings, "")
+    profs = settings.get("profiles")
+    if isinstance(profs, dict) and clean in profs:
+        profs.pop(clean, None)
+        return True
+    return False
+
+
+def check_disk_space(target_dir: str, required_gb: float, margin_gb: float = 2.0) -> tuple[bool, float]:
+    """Return (has_enough_space, free_gb) for target_dir."""
+    import shutil
+    path = (target_dir or "").strip() or os.path.expanduser("~")
+    while path and not os.path.exists(path):
+        parent = os.path.dirname(path)
+        if parent == path:
+            break
+        path = parent
+    try:
+        usage = shutil.disk_usage(path or os.path.expanduser("~"))
+        free_gb = round(usage.free / (1024 ** 3), 2)
+    except OSError:
+        return True, 0.0
+    if required_gb <= 0:
+        return True, free_gb
+    return (free_gb >= float(required_gb) + float(margin_gb)), free_gb

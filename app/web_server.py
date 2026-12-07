@@ -9,9 +9,11 @@ import json
 import logging
 import os
 import re
+import struct
 import threading
 import time
 import urllib.parse
+import zlib
 from http.server import BaseHTTPRequestHandler
 
 from . import config, dlna, filelist, mkv, opensubtitles, power, subtitles, sysinfo, themes, tmdb, transcoder
@@ -37,11 +39,92 @@ def _pretty(path):
     return name or os.path.basename(path)
 
 
+_PWA_ICON_CACHE: dict[int, bytes] = {}
+
+
+def _make_pwa_icon_png(size: int = 192) -> bytes:
+    """Generate a crisp rounded-badge PNG icon (pure Python, zero Qt/Pillow)."""
+    cached = _PWA_ICON_CACHE.get(size)
+    if cached is not None:
+        return cached
+    s = max(32, min(int(size), 512))
+    rows = []
+    # Draw rounded dark-gradient badge with white centered Play triangle
+    rad = s * 0.22
+    tx1, ty1 = s * 0.38, s * 0.28
+    tx2, ty2 = s * 0.38, s * 0.72
+    tx3, ty3 = s * 0.72, s * 0.50
+    for y in range(s):
+        row = bytearray(1 + s * 4)
+        row[0] = 0  # PNG filter type 0
+        fy = y / float(s)
+        for x in range(s):
+            fx = x / float(s)
+            # Rounded-rect distance check
+            dx = max(0.0, rad - x, x - (s - 1 - rad))
+            dy = max(0.0, rad - y, y - (s - 1 - rad))
+            if dx * dx + dy * dy > rad * rad:
+                continue  # transparent
+            # Inside Play triangle? (barycentric half-plane test)
+            in_tri = (
+                x >= tx1
+                and (y - ty1) * (tx3 - tx1) >= (x - tx1) * (ty3 - ty1)
+                and (y - ty2) * (tx3 - tx2) <= (x - tx2) * (ty3 - ty2)
+            )
+            off = 1 + x * 4
+            if in_tri:
+                row[off:off + 4] = b"\xff\xff\xff\xff"
+            else:
+                t = (fx + fy) * 0.5
+                r_c = int(56 + (139 - 56) * t)
+                g_c = int(189 + (92 - 189) * t)
+                b_c = int(248 + (246 - 248) * t)
+                row[off] = r_c
+                row[off + 1] = g_c
+                row[off + 2] = b_c
+                row[off + 3] = 255
+        rows.append(bytes(row))
+    raw = b"".join(rows)
+
+    def _chunk(tag: bytes, data: bytes) -> bytes:
+        crc = zlib.crc32(tag + data) & 0xFFFFFFFF
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", crc)
+
+    ihdr = struct.pack(">IIBBBBB", s, s, 8, 6, 0, 0, 0)
+    png = (
+        b"\x89PNG\r\n\x1a\n"
+        + _chunk(b"IHDR", ihdr)
+        + _chunk(b"IDAT", zlib.compress(raw, 6))
+        + _chunk(b"IEND", b"")
+    )
+    _PWA_ICON_CACHE[size] = png
+    return png
+
+
+PWA_MANIFEST = {
+    "name": "TV Streamer Remote",
+    "short_name": "TV Streamer",
+    "start_url": "/",
+    "display": "standalone",
+    "background_color": "#0c0d10",
+    "theme_color": "#0c0d10",
+    "icons": [
+        {"src": "/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any maskable"},
+        {"src": "/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable"},
+    ],
+}
+
+
 HTML_PAGE = """<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0c0d10">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="manifest" href="/manifest.json">
+<link rel="apple-touch-icon" href="/icon-192.png">
 <title>TV Streamer Remote</title>
 <style>
   :root {
@@ -481,6 +564,7 @@ const I18N = {
     downloads: 'Downloads', turtle_on: 'Speed limit: ON', turtle_off: 'Speed limit: OFF', no_dl: 'No active downloads', pause: 'Pause', start: 'Resume',
     preparing: 'Preparing & sending to TV…', playing: 'Playing', error: 'Error: ',
     loading_sys: 'Loading system status…', server_ok: 'Server OK', free: 'free',
+    wl_add: '+ Watchlist', wl_added: '✓ Watchlist',
     states: {
       PLAYING: 'Playing', PAUSED_PLAYBACK: 'Paused', STOPPED: 'Stopped',
       TRANSITIONING: 'Loading…', NO_MEDIA_PRESENT: 'Idle', NO_TV: 'No TV'
@@ -519,6 +603,7 @@ const I18N = {
     downloads: 'Descărcări', turtle_on: 'Limită viteză: PORNITĂ', turtle_off: 'Limită viteză: OPRITĂ', no_dl: 'Nicio descărcare activă', pause: 'Pauză', start: 'Reia',
     preparing: 'Se pregătește și se trimite la TV…', playing: 'Redare', error: 'Eroare: ',
     loading_sys: 'Se încarcă starea sistemului…', server_ok: 'Server OK', free: 'liber',
+    wl_add: '+ De văzut', wl_added: '✓ De văzut',
     states: {
       PLAYING: 'Redare', PAUSED_PLAYBACK: 'Pauză', STOPPED: 'Oprit',
       TRANSITIONING: 'Se încarcă…', NO_MEDIA_PRESENT: 'Inactiv', NO_TV: 'Fără TV'
@@ -614,7 +699,7 @@ async function setLang(code){
   applyLang();
   try { await api('/api/lang', {lang: code}); } catch(e){}
 }
-let popLoaded = false, flLoaded = false, flEnabled = false;
+let popLoaded = false, flLoaded = false, flEnabled = false, wlKeys = new Set();
 let torProv = 'filelist', torProvLabel = 'FileList', subProvLabel = 'OpenSubtitles';
 let lastCfgSig = '', lastFoldersKey = '', lastMetaProv = '';
 function setPage(p){
@@ -658,6 +743,7 @@ async function initLang(isLiveSync){
     if(d.metadata_provider) lastMetaProv = d.metadata_provider;
     if(d.cfg_sig) lastCfgSig = d.cfg_sig;
     $('navSearch').classList.toggle('hidden', !flEnabled);
+    if(Array.isArray(d.watchlist_keys)) wlKeys = new Set(d.watchlist_keys);
     if(d.theme) applyTheme(d.theme, d.theme_id);
     if(isLiveSync){
       if(torProv !== prevTor || flEnabled !== prevFlEn){
@@ -1215,6 +1301,7 @@ function renderPopItems(){
       + `</div>`
       + `<div class="fl-actions">`
       + (flEnabled ? `<button class="primary sm" onclick="findPopOnFL(${idx})">${esc(T('pop_find_fl').replace('FileList', torProvLabel))}</button>` : '')
+      + `<button class="sm" onclick="toggleWatchlist(${idx})"${wlKeys.has(String(it.key||'')) ? ' style="border-color:#22c55e;color:#4ade80;"' : ''}>${esc(wlKeys.has(String(it.key||'')) ? T('wl_added') : T('wl_add'))}</button>`
       + `<button class="sm" onclick="openPopTrailer(${idx})">▶ Trailer</button>`
       + `</div>`
       + `</div>`;
@@ -1257,6 +1344,15 @@ async function openPopTrailer(idx){
     });
     const r = await api('/api/trailer?' + q.toString());
     if(r.url && r.url.startsWith('https://www.youtube.com/')) window.open(r.url, '_blank', 'noopener,noreferrer');
+  } catch(e){ $('status').textContent = T('error') + e.message; }
+}
+async function toggleWatchlist(idx){
+  const it = popItems[idx];
+  if(!it) return;
+  try {
+    const r = await api('/api/watchlist', {item: it});
+    if(Array.isArray(r.keys)) wlKeys = new Set(r.keys);
+    renderPopItems();
   } catch(e){ $('status').textContent = T('error') + e.message; }
 }
 async function findPopOnFL(idx){
@@ -1733,6 +1829,24 @@ class WebRemoteServer:
                         self.send_header("Content-Length", str(len(body)))
                         self.end_headers()
                         self.wfile.write(body)
+                    elif parsed.path == "/manifest.json":
+                        body = json.dumps(PWA_MANIFEST).encode("utf-8")
+                        self.send_response(200)
+                        self._send_sec_headers()
+                        self.send_header("Content-Type", "application/manifest+json")
+                        self.send_header("Content-Length", str(len(body)))
+                        self.end_headers()
+                        self.wfile.write(body)
+                    elif parsed.path in ("/icon-192.png", "/icon-512.png"):
+                        sz = 512 if "512" in parsed.path else 192
+                        png = _make_pwa_icon_png(sz)
+                        self.send_response(200)
+                        self._send_sec_headers()
+                        self.send_header("Content-Type", "image/png")
+                        self.send_header("Content-Length", str(len(png)))
+                        self.send_header("Cache-Control", "max-age=86400")
+                        self.end_headers()
+                        self.wfile.write(png)
                     elif parsed.path == "/api/tvs":
                         if qs.get("refresh") == ["1"] or not srv.renderers:
                             srv._discover_tvs()
@@ -1827,6 +1941,7 @@ class WebRemoteServer:
                             "cfg_sig": cfg_sig,
                             "theme_id": theme_id,
                             "theme": themes.theme_tokens(theme_id),
+                            "watchlist_keys": [str(x.get("key") or "") for x in (settings.get("watchlist") or [])],
                         })
                     elif parsed.path == "/api/trailer":
                         settings = srv._settings_getter()
@@ -2148,6 +2263,43 @@ class WebRemoteServer:
                     elif self.path == "/api/screen_off":
                         power.turn_off_screen(150)
                         self._json(200, {"message": "OK"})
+                    elif self.path == "/api/watchlist":
+                        item = body.get("item") or {}
+                        if not isinstance(item, dict) or not item.get("title"):
+                            self._json(400, {"error": "Invalid watchlist item"})
+                            return
+                        settings = srv._settings_getter()
+                        wl = list(settings.get("watchlist") or [])
+                        key = str(item.get("key") or f"{item.get('media_type', 'movie')}_{item.get('tmdb_id', '')}")
+                        existing = [i for i, x in enumerate(wl) if str(x.get("key") or "") == key]
+                        if existing:
+                            for idx_w in reversed(existing):
+                                wl.pop(idx_w)
+                            added = False
+                        else:
+                            wl.append({
+                                "key": key,
+                                "tmdb_id": item.get("tmdb_id"),
+                                "imdb_id": item.get("imdb_id") or "",
+                                "title": item.get("title") or "",
+                                "search_title": item.get("search_title") or item.get("title") or "",
+                                "year": item.get("year") or "",
+                                "media_type": item.get("media_type") or "movie",
+                                "poster_url": item.get("poster_url") or "",
+                                "available": False,
+                                "notified": False,
+                            })
+                            added = True
+                        settings["watchlist"] = wl
+                        try:
+                            config.save_settings(settings)
+                        except OSError:
+                            pass
+                        self._json(200, {
+                            "ok": True,
+                            "added": added,
+                            "keys": [str(x.get("key") or "") for x in wl],
+                        })
                     elif self.path == "/api/queue":
                         idx = int(body["id"])
                         item_path = srv._get_item(idx)

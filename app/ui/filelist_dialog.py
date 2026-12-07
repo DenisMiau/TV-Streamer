@@ -861,6 +861,19 @@ class FileListDialog(QDialog):
 
     def _download_result(self, r: dict, btn=None):
         save_dir = filelist.resolve_save_dir(r.get("name", ""), r.get("category", ""), self.settings)
+        need_gb = float(r.get("size_gb") or 0)
+        if need_gb > 0:
+            ok_space, free_gb = config.check_disk_space(save_dir, need_gb)
+            if not ok_space:
+                ans = QMessageBox.question(
+                    self,
+                    self.t("low_space_title"),
+                    self.t("low_space_msg", dir=save_dir or "Downloads", free=free_gb, need=need_gb),
+                    QMessageBox.Yes | QMessageBox.No,
+                    QMessageBox.No,
+                )
+                if ans != QMessageBox.Yes:
+                    return
         if btn:
             btn.setEnabled(False)
         self._set_status(self.t("status_downloading"))

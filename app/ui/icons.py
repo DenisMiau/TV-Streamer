@@ -165,6 +165,22 @@ def pixmap(name: str, color: str = "#e4e7ec", size: int = 18) -> QPixmap:
         path.closeSubpath()
         p.drawPath(path)
         p.drawArc(QRectF(9.5, 18.5, 5, 3), 180 * 16, 180 * 16)
+    elif name == "bookmark":
+        path = QPainterPath()
+        path.moveTo(6.5, 4.5)
+        path.lineTo(17.5, 4.5)
+        path.lineTo(17.5, 20)
+        path.lineTo(12, 16)
+        path.lineTo(6.5, 20)
+        path.closeSubpath()
+        p.drawPath(path)
+    elif name == "power":
+        p.drawLine(QPointF(12, 3.5), QPointF(12, 11.5))
+        p.drawArc(QRectF(5, 5.5, 14, 14), 130 * 16, 280 * 16)
+    elif name == "monitor":
+        p.drawRoundedRect(QRectF(3.5, 4.5, 17, 11.5), 2, 2)
+        p.drawLine(QPointF(9, 19.5), QPointF(15, 19.5))
+        p.drawLine(QPointF(12, 16), QPointF(12, 19.5))
 
     p.end()
     pm.setDevicePixelRatio(scale)

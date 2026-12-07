@@ -814,6 +814,15 @@ def test_multi_api_providers():
         # Web Remote JS: index-only downloadFL + renderPopItems defined
         assert "onclick=\"downloadFL(${origIdx})\"" in HTML_PAGE
         assert "function renderPopItems()" in HTML_PAGE
+
+        # Windows uninstaller script generation
+        import installer_stub
+        with tempfile.TemporaryDirectory() as tmp:
+            ps = installer_stub._write_uninstall_script(tmp)
+            assert os.path.isfile(ps)
+            txt = open(ps, encoding="utf-8").read()
+            assert "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\TV Streamer" in txt
+            assert "TV Streamer.lnk" in txt
     finally:
         urllib.request.urlopen = orig_open
 
@@ -914,6 +923,117 @@ def test_bug_report_dialog_and_privacy():
         brd.FAULTHANDLER_FILE = orig_ff
 
 
+def test_profiles_watchlist_pwa():
+    from app import web_server
+
+    # 1. Profiles isolation (create, switch, isolate positions/watched/recent, delete)
+    st = dict(config.DEFAULTS)
+    st["profiles"] = {}
+    st["positions"] = {"a.mkv": 120}
+    st["watched"] = ["a.mkv"]
+    st["recent"] = ["a.mkv"]
+    assert config.create_profile(st, "Părinți") == "Părinți"
+    assert st["active_profile"] == "Părinți"
+    assert st["positions"] == {} and st["watched"] == [] and st["recent"] == []
+    st["positions"] = {"b.mkv": 450}
+    st["watched"] = ["b.mkv"]
+    assert config.switch_profile(st, "") == ""
+    assert st["positions"] == {"a.mkv": 120} and st["watched"] == ["a.mkv"]
+    assert config.switch_profile(st, "Părinți") == "Părinți"
+    assert st["positions"] == {"b.mkv": 450}
+    assert config.delete_profile(st, "Părinți") is True
+    assert st["active_profile"] == "" and st["positions"] == {"a.mkv": 120}
+    assert config.delete_profile(st, "") is False
+
+    # 3. Disk space check
+    ok_small, free_gb = config.check_disk_space(tempfile.gettempdir(), 0.001, margin_gb=0.0)
+    assert ok_small is True and free_gb > 0
+    ok_huge, _ = config.check_disk_space(tempfile.gettempdir(), 9999999.0)
+    assert ok_huge is False
+
+    # 4. Watchlist availability check
+    orig_search, orig_save = filelist.search_provider, config.save_settings
+    try:
+        config.save_settings = lambda s: None
+        filelist.search_provider = lambda q, s, category="video", limit=10: (
+            [{"name": "Dune.Part.Three.2026.2160p.mkv", "seeders": 50}] if "Dune" in q else []
+        )
+        wl_st = {
+            "torrent_provider": "yts",
+            "watchlist": [
+                {"key": "movie_1", "title": "Dune Part Three", "search_title": "Dune Part Three", "media_type": "movie", "available": False},
+                {"key": "movie_2", "title": "Unreleased Film", "search_title": "Unreleased Film", "media_type": "movie", "available": False},
+            ],
+        }
+        newly = filelist.check_watchlist(wl_st)
+        assert len(newly) == 1 and newly[0]["title"] == "Dune Part Three"
+        assert wl_st["watchlist"][0]["available"] is True
+        assert wl_st["watchlist"][1]["available"] is False
+    finally:
+        filelist.search_provider = orig_search
+        config.save_settings = orig_save
+
+    # 5. Web Remote PWA manifest & PNG icons
+    png = web_server._make_pwa_icon_png(192)
+    assert png.startswith(b"\x89PNG\r\n\x1a\n") and len(png) > 500
+    assert web_server.PWA_MANIFEST["display"] == "standalone"
+    assert '<link rel="manifest" href="/manifest.json">' in HTML_PAGE
+    assert "async function toggleWatchlist(" in HTML_PAGE
+
+
+def test_iptv_live_tv():
+    import urllib.request
+    from app import iptv
+    from app.media_server import MediaServer
+    from app.ui.iptv_dialog import LiveTVDialog
+    from PySide6.QtWidgets import QApplication
+
+    sample_m3u = """#EXTM3U
+#EXTINF:-1 tvg-logo="https://example.com/digi.png" group-title="News",Digi 24 HD
+https://example.com/live/digi24.m3u8
+#EXTINF:-1 group-title="General",TVR 1
+https://example.com/live/tvr1.m3u8
+#EXTINF:-1 group-title="Bad",Invalid
+javascript:alert(1)
+"""
+    ch = iptv.parse_m3u(sample_m3u)
+    assert len(ch) == 2
+    assert ch[0]["name"] == "Digi 24 HD" and ch[0]["group"] == "News" and ch[0]["logo"].endswith("digi.png")
+    assert ch[1]["name"] == "TVR 1" and ch[1]["group"] == "General"
+
+    with tempfile.TemporaryDirectory() as tmp:
+        p = os.path.join(tmp, "test.m3u")
+        open(p, "w", encoding="utf-8").write(sample_m3u)
+        loaded = iptv.load_playlist(p)
+        assert len(loaded) == 2
+
+    # MediaServer live endpoint HEAD check (video/mp2t + DLNA.ORG_OP=00)
+    ms = MediaServer(port=0)
+    try:
+        entry = ms.publish_live("https://example.com/live/digi24.m3u8", "Digi 24 HD")
+        live_url, didl = ms.didl_live(entry, "127.0.0.1")
+        assert live_url.endswith(f"/live/{entry.token}.ts")
+        assert "video/mp2t" in didl and "videoBroadcast" in didl and "DLNA.ORG_OP=00" in didl
+        req = urllib.request.Request(live_url, method="HEAD")
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            assert resp.status == 200
+            assert resp.headers.get("Content-Type") == "video/mp2t"
+            assert "DLNA.ORG_OP=00" in (resp.headers.get("contentFeatures.dlna.org") or "")
+    finally:
+        ms.shutdown()
+
+    # LiveTVDialog offscreen UI test
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    QApplication.instance() or QApplication([])
+    dlg = LiveTVDialog(dict(config.DEFAULTS), "ro", on_play_tv=lambda u, n: None)
+    dlg._channels = ch
+    dlg._render_channels()
+    assert dlg.list_widget.count() == 2
+    dlg.search_edit.setText("digi")
+    assert dlg.list_widget.count() == 1
+    dlg.close()
+
+
 if __name__ == "__main__":
     test_lan_ip()
     test_bandwidth_manual_and_cooldown()
@@ -934,4 +1054,6 @@ if __name__ == "__main__":
     test_onboarding_quick_setup_and_tour()
     test_multi_api_providers()
     test_bug_report_dialog_and_privacy()
+    test_profiles_watchlist_pwa()
+    test_iptv_live_tv()
     print("ALL IMPROVEMENT TESTS PASSED")

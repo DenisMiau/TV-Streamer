@@ -391,6 +391,35 @@ def check_tracked_series(settings: dict) -> list:
     return found_new
 
 
+def check_watchlist(settings: dict) -> list:
+    """Check all watchlist items not yet marked available against the active torrent provider."""
+    wl = settings.get("watchlist") or []
+    if not wl or not is_configured(settings):
+        return []
+    newly_avail = []
+    changed = False
+    for entry in list(wl):
+        if entry.get("available"):
+            continue
+        query = (entry.get("imdb_id") or entry.get("search_title") or entry.get("title") or "").strip()
+        if not query:
+            continue
+        try:
+            res = search_provider(query, settings, category="video", limit=10)
+        except Exception:  # noqa: BLE001
+            continue
+        if res:
+            entry["available"] = True
+            changed = True
+            newly_avail.append(entry)
+    if changed:
+        try:
+            config.save_settings(settings)
+        except OSError:
+            pass
+    return newly_avail
+
+
 def popular(username: str, passkey: str, category: str = "video", limit: int = 250):
     """Fetch popular/trending FileList torrents sorted by seeders and completions."""
     items = search("", username, passkey, category=category, limit=limit)

@@ -221,6 +221,10 @@ class SettingsDialog(QDialog):
         embed_box.addWidget(embed_hint)
         root.addLayout(embed_box)
 
+        self.auto_sub_ro_check = QCheckBox(t("settings_auto_sub_ro"))
+        self.auto_sub_ro_check.setChecked(bool(settings.get("auto_sub_ro", True)))
+        root.addWidget(self.auto_sub_ro_check)
+
         self.start_win_check = QCheckBox(t("settings_start_win"))
         self.start_win_check.setChecked(autostart.is_enabled() if sys.platform == "win32" else False)
         self.start_win_check.setVisible(sys.platform == "win32")
@@ -408,6 +412,7 @@ class SettingsDialog(QDialog):
             self.bt_ser_dir_edit.setText(str(data.get("bt_series_dir", "")))
             self.auto_del_combo.setCurrentIndex(max(0, self.auto_del_combo.findData(int(data.get("auto_delete_watched_days", 0)))))
             self.embed_subs_check.setChecked(bool(data.get("embed_subtitles", False)))
+            self.auto_sub_ro_check.setChecked(bool(data.get("auto_sub_ro", True)))
             self.min_tray_check.setChecked(bool(data.get("minimize_to_tray", False)))
             self.web_check.setChecked(bool(data.get("web_remote_enabled", False)))
             self.cache_status.setText(i18n.tr(self.lang, "import_done"))
@@ -461,6 +466,7 @@ class SettingsDialog(QDialog):
             "bt_series_dir": self.bt_ser_dir_edit.text().strip(),
             "auto_delete_watched_days": int(self.auto_del_combo.currentData() or 0),
             "embed_subtitles": self.embed_subs_check.isChecked(),
+            "auto_sub_ro": self.auto_sub_ro_check.isChecked(),
             "start_with_windows": self.start_win_check.isChecked(),
             "minimize_to_tray": self.min_tray_check.isChecked(),
             "web_remote_enabled": self.web_check.isChecked(),
