@@ -5,6 +5,7 @@ import urllib.parse
 import urllib.request
 
 PRESET_PLAYLISTS = [
+    ("⭐ Free-TV (Verificat — Global & RO)", "https://raw.githubusercontent.com/Free-TV/IPTV/master/playlist.m3u8"),
     ("🇷🇴 Canale RO (Free / FTA)", "https://iptv-org.github.io/iptv/countries/ro.m3u"),
     ("⚽ Sport Free (iptv-org)", "https://iptv-org.github.io/iptv/categories/sports.m3u"),
     ("🎬 Filme (iptv-org)", "https://iptv-org.github.io/iptv/categories/movies.m3u"),
