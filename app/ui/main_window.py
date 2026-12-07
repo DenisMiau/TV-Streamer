@@ -1245,8 +1245,10 @@ class MainWindow(QMainWindow):
             return updater.download_installer(url, progress=progress, cancel_event=cancel_ev)
 
         def done(path):
+            was_canceled = cancel_ev.is_set()
+            pd.blockSignals(True)
             pd.close()
-            if cancel_ev.is_set():
+            if was_canceled:
                 return
             self.status(self.t("update_launching"))
             try:
@@ -1260,8 +1262,10 @@ class MainWindow(QMainWindow):
                 QMessageBox.warning(self, self.t("update_title"), self.t("update_failed", msg=exc))
 
         def failed(msg):
+            was_canceled = cancel_ev.is_set()
+            pd.blockSignals(True)
             pd.close()
-            if not cancel_ev.is_set():
+            if not was_canceled:
                 QMessageBox.warning(self, self.t("update_title"), self.t("update_failed", msg=msg))
 
         self.run(work, done=done, failed=failed, progress=lambda f: None if cancel_ev.is_set() else pd.setValue(int(f * 100)))
