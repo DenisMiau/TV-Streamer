@@ -24,8 +24,10 @@ from ..languages import language_name, matches_language
 from ..media_server import VIDEO_EXTENSIONS, MediaServer
 from ..web_server import WebRemoteServer
 from . import icons
+from .bug_report_dialog import BugReportDialog
 from .filelist_dialog import FileListDialog, _TrackedSeriesDialog as TrackedSeriesDialog
 from .library_views import BackdropBanner, HistoryView, PosterGridView, _round_pixmap
+from .onboarding import QuickSetupDialog, QuickTourOverlay
 from .popular_dialog import PopularDialog
 from .settings_dialog import QRDialog, SettingsDialog
 
@@ -228,6 +230,8 @@ class MainWindow(QMainWindow):
         self._view_mode = self.settings.get("library_view", "grid")
         self._all_library_files = []
         self._poster_fetch_gen = 0
+        self._quick_setup_dlg = None
+        self._tour_overlay = None
 
         self.watcher = QFileSystemWatcher(self)
         self.rescan_timer = QTimer(self, singleShot=True, interval=1500, timeout=self._populate_library)
@@ -253,6 +257,7 @@ class MainWindow(QMainWindow):
         self.series_check_timer.start()
         QTimer.singleShot(100, self.refresh_tvs)
         QTimer.singleShot(500, self._sync_builtin_torrent_engine)
+        QTimer.singleShot(650, self._maybe_run_onboarding)
         QTimer.singleShot(2500, self._run_auto_cleanup)
         QTimer.singleShot(4000, self._check_updates_auto)
         QTimer.singleShot(20000, self._check_tracked_series_bg)
@@ -339,6 +344,7 @@ class MainWindow(QMainWindow):
         # Compact TV Connection Pill inside sidebar
         tv_pill = QFrame()
         tv_pill.setObjectName("tvPill")
+        self.tv_pill = tv_pill
         tp = QVBoxLayout(tv_pill)
         tp.setContentsMargins(10, 8, 10, 9)
         tp.setSpacing(6)
@@ -387,12 +393,13 @@ class MainWindow(QMainWindow):
         sb.addWidget(tv_pill)
         sb.addSpacing(8)
 
-        self.folders_btn = nav_btn(lambda: None)
         self.folders_menu = QMenu(self)
         self.act_add_folder = self.folders_menu.addAction("", self.add_folder)
         self.act_rem_folder = self.folders_menu.addAction("", self.remove_folder)
         self.act_rescan = self.folders_menu.addAction("", self._populate_library)
-        self.folders_btn.setMenu(self.folders_menu)
+        self.folders_btn = nav_btn(
+            lambda: self.folders_menu.exec(self.folders_btn.mapToGlobal(QPoint(0, self.folders_btn.height())))
+        )
         self.qr_btn = nav_btn(self.show_qr_dialog)
         self.qr_btn.hide()
         self.screen_off_btn = nav_btn(lambda: power.turn_off_screen(400))
@@ -921,6 +928,7 @@ class MainWindow(QMainWindow):
         self._update_tracked_nav_label()
         self.nav_hist_btn.setText("  " + self.t("nav_history"))
         self.fl_btn.setText("  " + self.t("fl_btn_friendly").lstrip("🔍🔎 "))
+        self.fl_btn.setToolTip(filelist.provider_label(self.settings))
         self.popular_btn.setText("  " + self.t("popular_btn_friendly").lstrip("🔥⭐🎬 "))
         self.folders_btn.setText("  " + self.t("folders_menu").lstrip("📁📂 "))
         self.qr_btn.setText("  " + self.t("qr_btn").lstrip("📱 "))
@@ -945,6 +953,7 @@ class MainWindow(QMainWindow):
         self.sub_label.setText(self.t("subtitles_label"))
         self.load_srt_btn.setText(self.t("load_srt"))
         self.search_sub_btn.setText(self.t("search_online_sub"))
+        self.search_sub_btn.setToolTip(opensubtitles.provider_label(self.settings))
         self.translate_sub_btn.setText(self.t("translate_sub"))
         self.sub_sync_label.setText(self.t("sub_sync_label"))
         self.sub_sync_reset_btn.setText(self.t("sub_sync_reset"))
@@ -1004,13 +1013,19 @@ class MainWindow(QMainWindow):
         web_url = self.web_remote.url if self.web_remote else ""
         dlg = SettingsDialog(
             self.settings, self.lang, web_url=web_url,
-            on_check_updates=self._check_updates_manual, parent=self,
+            on_check_updates=self._check_updates_manual,
+            on_quick_setup=lambda: QTimer.singleShot(100, self.open_quick_setup),
+            on_quick_tour=lambda: QTimer.singleShot(100, self.start_quick_tour),
+            on_bug_report=lambda: QTimer.singleShot(100, self.open_bug_report),
+            parent=self,
         )
         if dlg.exec() != SettingsDialog.Accepted:
             return
         vals = dlg.values()
         old_lang = self.lang
         old_tmdb = self.settings.get("tmdb_api_key", "")
+        old_meta_prov = self.settings.get("metadata_provider", "tmdb")
+        old_omdb = self.settings.get("omdb_api_key", "")
         old_pref = self.settings.get("preferred_subtitle", "rum")
         self.settings.update(vals)
         self.lang = vals["ui_language"]
@@ -1018,6 +1033,8 @@ class MainWindow(QMainWindow):
         if app is not None:
             themes.apply_theme(app, vals.get("ui_theme", "default"))
         self._refresh_icons()
+        self.fl_btn.setToolTip(filelist.provider_label(self.settings))
+        self.search_sub_btn.setToolTip(opensubtitles.provider_label(self.settings))
         self.save_settings()
         try:
             autostart.set_enabled(vals["start_with_windows"])
@@ -1025,12 +1042,19 @@ class MainWindow(QMainWindow):
             self.status(self.t("status_error", msg=e), error=True)
         self._sync_web_remote()
         self._sync_builtin_torrent_engine()
+        meta_changed = (
+            vals.get("tmdb_api_key", "") != old_tmdb
+            or vals.get("metadata_provider", "tmdb") != old_meta_prov
+            or vals.get("omdb_api_key", "") != old_omdb
+        )
         if self.lang != old_lang:
             self._apply_language()
             self._populate_library()
         else:
             self._rebuild_poster_grid()
-        if self.selected_path and (self.lang != old_lang or vals["tmdb_api_key"] != old_tmdb or vals["preferred_subtitle"] != old_pref):
+            if meta_changed:
+                self._fetch_missing_posters_bg()
+        if self.selected_path and (self.lang != old_lang or meta_changed or vals["preferred_subtitle"] != old_pref):
             self._select_path(self.selected_path)
         if self.web_remote is not None:
             self.status(f"{self.t('settings_saved')}  ({self.web_remote.url})")
@@ -1042,6 +1066,78 @@ class MainWindow(QMainWindow):
         if removed:
             self._populate_library()
             self.status(self.t("status_auto_deleted", n=removed))
+
+    # ------------------------------------------------------------ onboarding
+    def _maybe_run_onboarding(self):
+        if self.settings.get("onboarding_done"):
+            return
+        # Existing users who already configured folders or FileList skip first-run interruption
+        if self.settings.get("folders") or self.settings.get("fl_user"):
+            self.settings["onboarding_done"] = True
+            self.save_settings()
+            return
+        self.open_quick_setup()
+
+    def open_quick_setup(self):
+        dlg = QuickSetupDialog(
+            self.settings,
+            self.lang,
+            app_icon=self._app_icon,
+            renderers=self.renderers,
+            on_scan_tvs=self.refresh_tvs,
+            on_add_tv_ip=self.add_tv_by_ip,
+            parent=self,
+        )
+        self._quick_setup_dlg = dlg
+        try:
+            res = dlg.exec()
+        finally:
+            self._quick_setup_dlg = None
+
+        if res != QuickSetupDialog.Accepted:
+            if not self.settings.get("onboarding_done"):
+                self.settings["onboarding_done"] = True
+                self.save_settings()
+            return
+
+        vals = dlg.values()
+        old_lang = self.lang
+        self.settings.update(vals)
+        self.lang = vals["ui_language"]
+        self.save_settings()
+        self._sync_web_remote()
+        self._sync_builtin_torrent_engine()
+        if self.lang != old_lang:
+            self._apply_language()
+        self._populate_library()
+        if dlg.start_tour_after:
+            QTimer.singleShot(150, self.start_quick_tour)
+
+    def start_quick_tour(self):
+        if self._tour_overlay is not None:
+            try:
+                self._tour_overlay.close_tour()
+            except RuntimeError:
+                pass
+            self._tour_overlay = None
+        self._switch_page("library")
+        steps = [
+            (self.nav_lib_btn, "tour_1_title", "tour_1_body"),
+            (self.popular_btn, "tour_2_title", "tour_2_body"),
+            (self.fl_btn, "tour_3_title", "tour_3_body"),
+            (self.nav_tracked_btn, "tour_4_title", "tour_4_body"),
+            (self.tv_pill, "tour_5_title", "tour_5_body"),
+            ([self.folders_btn, self.qr_btn, self.screen_off_btn, self.settings_btn], "tour_6_title", "tour_6_body"),
+        ]
+        overlay = QuickTourOverlay(
+            self, steps, self.lang, theme_id=self.settings.get("ui_theme", "default")
+        )
+        overlay.finished.connect(lambda: setattr(self, "_tour_overlay", None))
+        self._tour_overlay = overlay
+
+    def open_bug_report(self):
+        tv_name = getattr(self.current_renderer, "name", "") if self.current_renderer else ""
+        BugReportDialog(self.settings, self.lang, tv_name=tv_name, parent=self).exec()
 
     # ------------------------------------------------------------ auto-update
     def _check_updates_auto(self):
@@ -1165,7 +1261,7 @@ class MainWindow(QMainWindow):
             for entry in (found or []):
                 tname = pretty_name(entry["torrent"]["name"])
                 key = "notify_new_ep_dl" if entry.get("auto_downloaded") else "notify_new_ep"
-                msg = self.t(key, name=tname)
+                msg = self.t(key, prov=filelist.provider_label(self.settings), name=tname)
                 self.status(msg)
                 if hasattr(self, "tray") and self.tray.isVisible():
                     self.tray.showMessage(config.APP_NAME, msg, self._app_icon, 7000)
@@ -1476,11 +1572,15 @@ class MainWindow(QMainWindow):
     def _tvs_failed(self, msg):
         self.refresh_btn.setEnabled(True)
         self.status(self.t("status_search_failed", msg=msg), error=True)
+        if self._quick_setup_dlg is not None:
+            self._quick_setup_dlg.update_tvs(self.renderers)
 
     def _tvs_found(self, renderers):
         self.refresh_btn.setEnabled(True)
         renderers.sort(key=lambda r: (("samsung" not in r.name.lower() and "tv" not in r.name.lower()), r.name))
         self.renderers = renderers
+        if self._quick_setup_dlg is not None:
+            self._quick_setup_dlg.update_tvs(renderers)
         self.tv_combo.blockSignals(True)
         self.tv_combo.clear()
         for r in renderers:
@@ -1571,7 +1671,7 @@ class MainWindow(QMainWindow):
 
     def open_filelist_search(self, initial_query=""):
         if not filelist.is_configured(self.settings):
-            QMessageBox.information(self, config.APP_NAME, self.t("fl_not_configured"))
+            QMessageBox.information(self, config.APP_NAME, filelist.not_configured_hint(self.settings, self.lang))
             self.open_settings()
             if not filelist.is_configured(self.settings):
                 return
@@ -2436,23 +2536,26 @@ class MainWindow(QMainWindow):
     def search_online_subtitles(self):
         if not self.selected_path:
             return
-        api_key = (self.settings.get("opensubtitles_api_key") or "").strip()
+        sub_prov, api_key = opensubtitles.active_credentials(self.settings)
+        sub_label = opensubtitles.provider_label(self.settings)
         if not api_key:
-            key, ok = QInputDialog.getText(self, self.t("os_key_title"), self.t("os_key_prompt"))
+            title_key = "subdl_key_title" if sub_prov == "subdl" else "os_key_title"
+            prompt_key = "subdl_key_prompt" if sub_prov == "subdl" else "os_key_prompt"
+            key, ok = QInputDialog.getText(self, self.t(title_key), self.t(prompt_key))
             if not ok or not key.strip():
                 return
             api_key = key.strip()
-            self.settings["opensubtitles_api_key"] = api_key
+            self.settings["subdl_api_key" if sub_prov == "subdl" else "opensubtitles_api_key"] = api_key
             self.save_settings()
         path = self.selected_path
         pref = self.settings.get("preferred_subtitle") or "rum"
         self.search_sub_btn.setEnabled(False)
-        self.status(self.t("os_searching"))
+        self.status(self.t("sub_searching_prov", prov=sub_label))
 
         def done(results):
             self.search_sub_btn.setEnabled(True)
             if not results:
-                self.status(self.t("os_no_results"), error=True)
+                self.status(self.t("sub_no_results_prov", prov=sub_label), error=True)
                 return
             labels = []
             for r in results:
@@ -2468,7 +2571,8 @@ class MainWindow(QMainWindow):
             stem = os.path.splitext(path)[0]
             dest = f"{stem}.{safe_lang}.srt"
             if not os.access(os.path.dirname(path), os.W_OK):
-                dest = os.path.join(config.CACHE_DIR, f"os_{picked['file_id']}.srt")
+                safe_fid = re.sub(r"[^A-Za-z0-9_-]", "_", str(picked["file_id"]))[:32]
+                dest = os.path.join(config.CACHE_DIR, f"os_{safe_fid}.srt")
             self.status(self.t("os_downloading"))
 
             def dl_done(saved_path):
@@ -2490,7 +2594,7 @@ class MainWindow(QMainWindow):
             self.search_sub_btn.setEnabled(True)
             self.status(self.t("os_failed", msg=msg), error=True)
 
-        self.run(opensubtitles.search, path, api_key, pref, done=done, failed=failed)
+        self.run(opensubtitles.search, path, api_key, pref, sub_prov, done=done, failed=failed)
 
     def _update_quick_translate_btn(self):
         pref = self.settings.get("preferred_subtitle") or "rum"

@@ -6,7 +6,7 @@ import sys
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (
-    QApplication, QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout, QFrame, QHBoxLayout, QLabel, QLineEdit,
+    QApplication, QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
     QPushButton, QScrollArea, QVBoxLayout, QWidget,
 )
 
@@ -56,11 +56,14 @@ class QRDialog(QDialog):
 
 
 class SettingsDialog(QDialog):
-    def __init__(self, settings, lang, web_url="", on_check_updates=None, parent=None):
+    def __init__(self, settings, lang, web_url="", on_check_updates=None, on_quick_setup=None, on_quick_tour=None, on_bug_report=None, parent=None):
         super().__init__(parent)
         self.settings = settings
         self.lang = lang
         self._on_check_updates = on_check_updates
+        self._on_quick_setup = on_quick_setup
+        self._on_quick_tour = on_quick_tour
+        self._on_bug_report = on_bug_report
         self._imported_extra = {}
         t = lambda k, **kw: i18n.tr(self.lang, k, **kw)
         self.setWindowTitle(t("settings_title"))
@@ -106,13 +109,47 @@ class SettingsDialog(QDialog):
         self.pref_combo.setCurrentIndex(max(0, self.pref_combo.findData(settings.get("preferred_subtitle", "rum"))))
         form.addRow(t("pref_sub"), self.pref_combo)
 
+        self._form = form
+        self.meta_prov_combo = QComboBox()
+        self.meta_prov_combo.addItem(t("meta_prov_tmdb"), "tmdb")
+        self.meta_prov_combo.addItem(t("meta_prov_omdb"), "omdb")
+        self.meta_prov_combo.addItem(t("meta_prov_cinemeta"), "cinemeta")
+        self.meta_prov_combo.setCurrentIndex(max(0, self.meta_prov_combo.findData(settings.get("metadata_provider", "tmdb"))))
+        self.meta_prov_combo.currentIndexChanged.connect(self._sync_provider_fields)
+        form.addRow(t("settings_meta_provider"), self.meta_prov_combo)
+
         self.tmdb_edit = QLineEdit(settings.get("tmdb_api_key", ""))
         self.tmdb_edit.setPlaceholderText(t("ph_tmdb_key"))
         form.addRow(t("settings_tmdb_label"), self.tmdb_edit)
 
+        self.omdb_edit = QLineEdit(settings.get("omdb_api_key", ""))
+        self.omdb_edit.setPlaceholderText(t("ph_omdb_key"))
+        form.addRow(t("settings_omdb_label"), self.omdb_edit)
+
+        self.sub_prov_combo = QComboBox()
+        self.sub_prov_combo.addItem(t("sub_prov_os"), "opensubtitles")
+        self.sub_prov_combo.addItem(t("sub_prov_subdl"), "subdl")
+        self.sub_prov_combo.setCurrentIndex(max(0, self.sub_prov_combo.findData(settings.get("subtitle_provider", "opensubtitles"))))
+        self.sub_prov_combo.currentIndexChanged.connect(self._sync_provider_fields)
+        form.addRow(t("settings_sub_provider"), self.sub_prov_combo)
+
         self.os_edit = QLineEdit(settings.get("opensubtitles_api_key", ""))
         self.os_edit.setPlaceholderText(t("ph_os_key"))
         form.addRow(t("settings_os_label"), self.os_edit)
+
+        self.subdl_edit = QLineEdit(settings.get("subdl_api_key", ""))
+        self.subdl_edit.setPlaceholderText(t("ph_subdl_key"))
+        form.addRow(t("settings_subdl_label"), self.subdl_edit)
+
+        self.tor_prov_combo = QComboBox()
+        self.tor_prov_combo.addItem(t("tor_prov_fl"), "filelist")
+        self.tor_prov_combo.addItem(t("tor_prov_speedapp"), "speedapp")
+        self.tor_prov_combo.addItem(t("tor_prov_1337x"), "1337x")
+        self.tor_prov_combo.addItem(t("tor_prov_torznab"), "torznab")
+        self.tor_prov_combo.addItem(t("tor_prov_yts"), "yts")
+        self.tor_prov_combo.setCurrentIndex(max(0, self.tor_prov_combo.findData(settings.get("torrent_provider", "filelist"))))
+        self.tor_prov_combo.currentIndexChanged.connect(self._sync_provider_fields)
+        form.addRow(t("settings_torrent_provider"), self.tor_prov_combo)
 
         self.fl_user_edit = QLineEdit(settings.get("fl_user", ""))
         self.fl_user_edit.setPlaceholderText(t("ph_fl_user"))
@@ -122,6 +159,22 @@ class SettingsDialog(QDialog):
         self.fl_passkey_edit.setEchoMode(QLineEdit.Password)
         self.fl_passkey_edit.setPlaceholderText(t("ph_fl_passkey"))
         form.addRow(t("settings_fl_passkey"), self.fl_passkey_edit)
+
+        self.speedapp_token_edit = QLineEdit(settings.get("speedapp_token", ""))
+        self.speedapp_token_edit.setEchoMode(QLineEdit.Password)
+        self.speedapp_token_edit.setPlaceholderText(t("ph_speedapp_token"))
+        form.addRow(t("settings_speedapp_token"), self.speedapp_token_edit)
+
+        self.torznab_url_edit = QLineEdit(settings.get("torznab_url", ""))
+        self.torznab_url_edit.setPlaceholderText(t("ph_torznab_url"))
+        form.addRow(t("settings_torznab_url"), self.torznab_url_edit)
+
+        self.torznab_key_edit = QLineEdit(settings.get("torznab_api_key", ""))
+        self.torznab_key_edit.setEchoMode(QLineEdit.Password)
+        self.torznab_key_edit.setPlaceholderText(t("ph_torznab_key"))
+        form.addRow(t("settings_torznab_key"), self.torznab_key_edit)
+
+        self._sync_provider_fields()
 
         dl_row_w = QWidget()
         dl_row = QHBoxLayout(dl_row_w)
@@ -157,7 +210,12 @@ class SettingsDialog(QDialog):
 
         self.embed_subs_check = QCheckBox(t("settings_embed_subs"))
         self.embed_subs_check.setChecked(bool(settings.get("embed_subtitles", False)))
+        self.embed_subs_check.setToolTip(t("settings_embed_subs_tip"))
         root.addWidget(self.embed_subs_check)
+        embed_hint = QLabel(t("settings_embed_subs_tip"))
+        embed_hint.setWordWrap(True)
+        embed_hint.setStyleSheet("color: #8a909e; font-size: 8.6pt; padding-left: 22px; margin-top: -6px;")
+        root.addWidget(embed_hint)
 
         self.start_win_check = QCheckBox(t("settings_start_win"))
         self.start_win_check.setChecked(autostart.is_enabled() if sys.platform == "win32" else False)
@@ -190,36 +248,55 @@ class SettingsDialog(QDialog):
         self.web_check.toggled.connect(lambda c: (self.web_url_label.setVisible(c), self.qr_label.setVisible(c and not pm.isNull())))
         root.addWidget(self.qr_label)
 
-        cache_row = QHBoxLayout()
+        actions_grid = QGridLayout()
+        actions_grid.setHorizontalSpacing(8)
+        actions_grid.setVerticalSpacing(8)
         self.clear_btn = QPushButton(t("clear_cache"))
         self.clear_btn.clicked.connect(self._clear_cache)
         self.export_btn = QPushButton(t("export_settings"))
         self.export_btn.clicked.connect(self._export_settings)
         self.import_btn = QPushButton(t("import_settings"))
         self.import_btn.clicked.connect(self._import_settings)
-        self.cache_status = QLabel("")
-        self.cache_status.setStyleSheet("color: #9aa4b2;")
-        cache_row.addWidget(self.clear_btn)
-        cache_row.addWidget(self.export_btn)
-        cache_row.addWidget(self.import_btn)
-        cache_row.addWidget(self.cache_status, 1)
-        root.addLayout(cache_row)
+        actions_grid.addWidget(self.clear_btn, 0, 0)
+        actions_grid.addWidget(self.export_btn, 0, 1)
+        actions_grid.addWidget(self.import_btn, 0, 2)
 
-        ver_row = QHBoxLayout()
-        ver_lbl = QLabel(t("settings_version", ver=APP_VERSION))
-        ver_lbl.setStyleSheet("color: #9aa4b2; font-size: 9pt;")
-        ver_row.addWidget(ver_lbl)
+        row2_btns = []
         if self._on_check_updates:
             upd_btn = QPushButton(t("check_updates_btn"))
             upd_btn.clicked.connect(self._trigger_update_check)
-            ver_row.addWidget(upd_btn)
-        ver_row.addStretch()
-        root.addLayout(ver_row)
+            row2_btns.append(upd_btn)
+        if self._on_quick_setup:
+            qs_btn = QPushButton(t("quick_setup_btn"))
+            qs_btn.clicked.connect(self._trigger_quick_setup)
+            row2_btns.append(qs_btn)
+        if self._on_quick_tour:
+            qt_btn = QPushButton(t("quick_tour_btn"))
+            qt_btn.clicked.connect(self._trigger_quick_tour)
+            row2_btns.append(qt_btn)
+        for col, b in enumerate(row2_btns):
+            actions_grid.addWidget(b, 1, col)
+        for col in range(3):
+            actions_grid.setColumnStretch(col, 1)
+        root.addLayout(actions_grid)
+
+        self.cache_status = QLabel("")
+        self.cache_status.setStyleSheet("color: #9aa4b2; font-size: 9pt;")
+        self.cache_status.setWordWrap(True)
+        root.addWidget(self.cache_status)
         root.addStretch()
         scroll.setWidget(content)
         outer.addWidget(scroll, 1)
 
         btns = QHBoxLayout()
+        ver_lbl = QLabel(t("settings_version", ver=APP_VERSION))
+        ver_lbl.setStyleSheet("color: #9aa4b2; font-size: 9pt;")
+        btns.addWidget(ver_lbl)
+        if self._on_bug_report:
+            bug_btn = QPushButton(t("bug_report_btn"))
+            bug_btn.setCursor(Qt.PointingHandCursor)
+            bug_btn.clicked.connect(self._trigger_bug_report)
+            btns.addWidget(bug_btn)
         btns.addStretch()
         cancel_btn = QPushButton(t("cancel"))
         cancel_btn.clicked.connect(self.reject)
@@ -229,6 +306,22 @@ class SettingsDialog(QDialog):
         btns.addWidget(cancel_btn)
         btns.addWidget(save_btn)
         outer.addLayout(btns)
+
+    def _sync_provider_fields(self):
+        mp = self.meta_prov_combo.currentData() or "tmdb"
+        self._form.setRowVisible(self.tmdb_edit, mp == "tmdb")
+        self._form.setRowVisible(self.omdb_edit, mp == "omdb")
+
+        sp = self.sub_prov_combo.currentData() or "opensubtitles"
+        self._form.setRowVisible(self.os_edit, sp == "opensubtitles")
+        self._form.setRowVisible(self.subdl_edit, sp == "subdl")
+
+        tp = self.tor_prov_combo.currentData() or "filelist"
+        self._form.setRowVisible(self.fl_user_edit, tp == "filelist")
+        self._form.setRowVisible(self.fl_passkey_edit, tp == "filelist")
+        self._form.setRowVisible(self.speedapp_token_edit, tp == "speedapp")
+        self._form.setRowVisible(self.torznab_url_edit, tp == "torznab")
+        self._form.setRowVisible(self.torznab_key_edit, tp == "torznab")
 
     def _preview_theme(self):
         app = QApplication.instance()
@@ -286,10 +379,19 @@ class SettingsDialog(QDialog):
             self.lang_combo.setCurrentIndex(max(0, self.lang_combo.findData(data.get("ui_language", self.lang))))
             self.theme_combo.setCurrentIndex(max(0, self.theme_combo.findData(data.get("ui_theme", "default"))))
             self.pref_combo.setCurrentIndex(max(0, self.pref_combo.findData(data.get("preferred_subtitle", "rum"))))
+            self.meta_prov_combo.setCurrentIndex(max(0, self.meta_prov_combo.findData(data.get("metadata_provider", "tmdb"))))
             self.tmdb_edit.setText(str(data.get("tmdb_api_key", "")))
+            self.omdb_edit.setText(str(data.get("omdb_api_key", "")))
+            self.sub_prov_combo.setCurrentIndex(max(0, self.sub_prov_combo.findData(data.get("subtitle_provider", "opensubtitles"))))
             self.os_edit.setText(str(data.get("opensubtitles_api_key", "")))
+            self.subdl_edit.setText(str(data.get("subdl_api_key", "")))
+            self.tor_prov_combo.setCurrentIndex(max(0, self.tor_prov_combo.findData(data.get("torrent_provider", "filelist"))))
             self.fl_user_edit.setText(str(data.get("fl_user", "")))
             self.fl_passkey_edit.setText(str(data.get("fl_passkey", "")))
+            self.speedapp_token_edit.setText(str(data.get("speedapp_token", "")))
+            self.torznab_url_edit.setText(str(data.get("torznab_url", "")))
+            self.torznab_key_edit.setText(str(data.get("torznab_api_key", "")))
+            self._sync_provider_fields()
             self.bt_dl_dir_edit.setText(str(data.get("bt_download_dir", "")))
             self.bt_ser_dir_edit.setText(str(data.get("bt_series_dir", "")))
             self.auto_del_combo.setCurrentIndex(max(0, self.auto_del_combo.findData(int(data.get("auto_delete_watched_days", 0)))))
@@ -304,6 +406,21 @@ class SettingsDialog(QDialog):
         if self._on_check_updates:
             self._on_check_updates()
 
+    def _trigger_quick_setup(self):
+        self.reject()
+        if self._on_quick_setup:
+            self._on_quick_setup()
+
+    def _trigger_quick_tour(self):
+        self.reject()
+        if self._on_quick_tour:
+            self._on_quick_tour()
+
+    def _trigger_bug_report(self):
+        self.reject()
+        if self._on_bug_report:
+            self._on_bug_report()
+
     def _clear_cache(self):
         n, freed = config.clear_cache(self.settings.get("folders", []))
         self.cache_status.setText(
@@ -316,10 +433,18 @@ class SettingsDialog(QDialog):
             "ui_language": self.lang_combo.currentData() or "en",
             "ui_theme": self.theme_combo.currentData() or "default",
             "preferred_subtitle": self.pref_combo.currentData(),
+            "metadata_provider": self.meta_prov_combo.currentData() or "tmdb",
             "tmdb_api_key": self.tmdb_edit.text().strip(),
+            "omdb_api_key": self.omdb_edit.text().strip(),
+            "subtitle_provider": self.sub_prov_combo.currentData() or "opensubtitles",
             "opensubtitles_api_key": self.os_edit.text().strip(),
+            "subdl_api_key": self.subdl_edit.text().strip(),
+            "torrent_provider": self.tor_prov_combo.currentData() or "filelist",
             "fl_user": self.fl_user_edit.text().strip(),
             "fl_passkey": self.fl_passkey_edit.text().strip(),
+            "speedapp_token": self.speedapp_token_edit.text().strip(),
+            "torznab_url": self.torznab_url_edit.text().strip(),
+            "torznab_api_key": self.torznab_key_edit.text().strip(),
             "bt_download_dir": self.bt_dl_dir_edit.text().strip(),
             "bt_series_dir": self.bt_ser_dir_edit.text().strip(),
             "auto_delete_watched_days": int(self.auto_del_combo.currentData() or 0),

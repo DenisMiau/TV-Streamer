@@ -575,6 +575,293 @@ def test_speed_and_security_hardening():
             pass
 
 
+def test_onboarding_quick_setup_and_tour():
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication, QPushButton, QWidget
+    from app.ui.onboarding import QuickSetupDialog, QuickTourOverlay
+
+    app = QApplication.instance() or QApplication([])
+    assert "onboarding_done" in config.DEFAULTS and config.DEFAULTS["onboarding_done"] is False
+
+    # 1. QuickSetupDialog: step navigation, live language switch, TV update & values()
+    with tempfile.TemporaryDirectory() as tmp:
+        dlg = QuickSetupDialog(dict(config.DEFAULTS), "ro")
+        assert dlg.stack.currentIndex() == 0
+        dlg._go_next()
+        assert dlg.stack.currentIndex() == 1
+        dlg.dl_dir_edit.setText(tmp)
+        dlg._go_next()
+        assert dlg.stack.currentIndex() == 2
+
+        class _FakeTV:
+            name = "Samsung CU7172"
+            ip = "192.168.1.50"
+
+        dlg.update_tvs([_FakeTV()])
+        assert "Samsung CU7172" in dlg.tv_names_lbl.text()
+
+        # Switch language to English live
+        en_idx = dlg.lang_combo.findData("en")
+        dlg.lang_combo.setCurrentIndex(en_idx)
+        assert dlg.lang == "en"
+        assert "Quick Setup" in dlg.windowTitle()
+
+        dlg._go_next()
+        assert dlg.stack.currentIndex() == 3
+        dlg.tor_prov_combo.setCurrentIndex(dlg.tor_prov_combo.findData("yts"))
+        dlg.web_chk.setChecked(True)
+        dlg.embed_chk.setChecked(True)
+        dlg._finish(start_tour=True)
+        assert dlg.start_tour_after is True
+
+        vals = dlg.values()
+        assert vals["onboarding_done"] is True
+        assert vals["ui_language"] == "en"
+        assert vals["embed_subtitles"] is True
+        assert vals["web_remote_enabled"] is True
+        assert vals["torrent_provider"] == "yts"
+        assert tmp in vals["folders"]
+        dlg.close()
+
+    # 2. QuickTourOverlay: spotlight positioning, stepping, and finished signal
+    host = QWidget()
+    host.resize(900, 600)
+    b1 = QPushButton("Library", host)
+    b1.setGeometry(12, 60, 180, 36)
+    b2 = QPushButton("Folders", host)
+    b2.setGeometry(12, 470, 180, 36)
+    b3 = QPushButton("Settings", host)
+    b3.setGeometry(12, 520, 180, 36)
+    host.show()
+    app.processEvents()
+
+    done_flag = []
+    tour = QuickTourOverlay(
+        host,
+        [(b1, "tour_1_title", "tour_1_body"), ([b2, b3], "tour_6_title", "tour_6_body")],
+        "ro",
+    )
+    tour.finished.connect(lambda: done_flag.append(True))
+    assert tour._idx == 0 and not tour._spot_rect.isNull()
+    tour._next_step()
+    assert tour._idx == 1 and tour._spot_rect.height() >= 86
+    tour._next_step()
+    assert done_flag == [True]
+    host.close()
+
+
+def test_multi_api_providers():
+    import io
+    import json
+    import urllib.request
+    import zipfile
+    from app import opensubtitles
+    from app.ui.settings_dialog import SettingsDialog
+    from PySide6.QtWidgets import QApplication
+
+    # 1. SettingsDialog provider combos & values()
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    QApplication.instance() or QApplication([])
+    dlg = SettingsDialog(dict(config.DEFAULTS), "ro")
+    dlg.meta_prov_combo.setCurrentIndex(dlg.meta_prov_combo.findData("omdb"))
+    dlg.omdb_edit.setText("omdb_test_key")
+    dlg.sub_prov_combo.setCurrentIndex(dlg.sub_prov_combo.findData("subdl"))
+    dlg.subdl_edit.setText("subdl_test_key")
+    dlg.tor_prov_combo.setCurrentIndex(dlg.tor_prov_combo.findData("torznab"))
+    dlg.torznab_url_edit.setText("http://127.0.0.1:9117/api/v2.0/indexers/all/results/torznab/")
+    dlg.torznab_key_edit.setText("tz_secret")
+    vals = dlg.values()
+    assert vals["metadata_provider"] == "omdb" and vals["omdb_api_key"] == "omdb_test_key"
+    assert vals["subtitle_provider"] == "subdl" and vals["subdl_api_key"] == "subdl_test_key"
+    assert vals["torrent_provider"] == "torznab" and vals["torznab_api_key"] == "tz_secret"
+    dlg.close()
+
+    # 2. Metadata OMDb provider dispatch
+    orig_cache, orig_omdb = tmdb.TMDB_CACHE, tmdb._fetch_omdb
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmdb.TMDB_CACHE = tmp
+            tmdb._fetch_omdb = lambda title, year, is_tv, api_key, cache_key, ui_lang="en", imdb_id="": {
+                "title": "Inception", "year": "2010", "rating": 8.8, "overview": "Dreams", "poster_path": "",
+            }
+            info = tmdb.fetch_info("Inception.2010.1080p.mkv", api_key="", ui_lang="en", provider="omdb", omdb_api_key="k1")
+            assert info and info["title"] == "Inception" and info["rating"] == 8.8
+    finally:
+        tmdb.TMDB_CACHE = orig_cache
+        tmdb._fetch_omdb = orig_omdb
+
+    # 3. SubDL credentials, SSRF guard, and ZIP extraction
+    assert opensubtitles.active_credentials({"subtitle_provider": "subdl", "subdl_api_key": "abc"}) == ("subdl", "abc")
+    try:
+        opensubtitles.download_srt("subdl:https://127.0.0.1/evil.zip", "", os.path.join(tempfile.gettempdir(), "x.srt"))
+        raise AssertionError("Expected RuntimeError for unsafe SubDL host")
+    except RuntimeError:
+        pass
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("movie.ro.srt", "1\n00:00:01,000 --> 00:00:03,000\nSalut!\n")
+    zip_bytes = buf.getvalue()
+
+    class _FakeResp:
+        def __init__(self, data):
+            self._data = data
+        def read(self, n=-1):
+            return self._data
+        def __enter__(self):
+            return self
+        def __exit__(self, *a):
+            pass
+
+    orig_open = urllib.request.urlopen
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            urllib.request.urlopen = lambda req, timeout=15: _FakeResp(zip_bytes)
+            dest = os.path.join(tmp, "out.ro.srt")
+            opensubtitles.download_srt("subdl:/subtitle/12345.zip", "", dest)
+            assert "Salut!" in open(dest, encoding="utf-8").read()
+    finally:
+        urllib.request.urlopen = orig_open
+
+    # 4. Torrent providers: YTS & Torznab configuration + parsing
+    assert filelist.is_configured({"torrent_provider": "yts"}) is True
+    assert filelist.is_configured({"torrent_provider": "torznab", "torznab_url": "http://127.0.0.1:9117/api", "torznab_api_key": "k"}) is True
+    assert filelist.is_configured({"torrent_provider": "torznab", "torznab_url": "", "torznab_api_key": ""}) is False
+
+    sample_rss = b"""<?xml version="1.0" encoding="UTF-8"?>
+    <rss version="2.0" xmlns:torznab="http://torznab.com/schemas/2015/feed"><channel>
+      <item>
+        <title>Dune.2024.2160p.WEB-DL.HDR.mkv</title>
+        <link>http://127.0.0.1:9117/dl/1.torrent</link>
+        <size>21474836480</size>
+        <torznab:attr name="seeders" value="120"/>
+        <torznab:attr name="peers" value="140"/>
+        <torznab:attr name="imdb" value="15239678"/>
+        <torznab:attr name="downloadvolumefactor" value="0"/>
+      </item>
+      <item>
+        <title>Dune.2024.720p.WEBRip.mkv</title>
+        <link>http://127.0.0.1:9117/dl/2.torrent</link>
+        <size>1073741824</size>
+      </item>
+    </channel></rss>"""
+
+    sample_yts = json.dumps({
+        "status": "ok",
+        "data": {"movies": [{
+            "id": 42, "title_english": "Dune Part Two", "year": 2024, "imdb_code": "tt15239678",
+            "url": "https://yts.mx/movies/dune-part-two-2024", "genres": ["Sci-Fi"],
+            "torrents": [
+                {"quality": "720p", "type": "web", "url": "https://yts.mx/t/720", "seeds": 50, "peers": 10, "size_bytes": 1_000_000_000},
+                {"quality": "2160p", "type": "web", "video_codec": "x265", "url": "https://yts.mx/t/4k", "hash": "ABCD1234", "seeds": 200, "peers": 30, "size_bytes": 6_000_000_000},
+            ],
+        }]},
+    }).encode("utf-8")
+
+    try:
+        urllib.request.urlopen = lambda req, timeout=18: _FakeResp(sample_rss)
+        tz_res = filelist.search_torznab("Dune", "http://127.0.0.1:9117/api", "key123")
+        assert len(tz_res) == 1 and tz_res[0]["seeders"] == 120 and tz_res[0]["imdb"] == "tt15239678" and tz_res[0]["freeleech"] is True
+
+        urllib.request.urlopen = lambda req, timeout=14: _FakeResp(sample_yts)
+        yts_res = filelist.search_yts("Dune")
+        assert len(yts_res) == 1 and "2160p" in yts_res[0]["name"] and yts_res[0]["seeders"] == 200 and yts_res[0]["freeleech"] is True
+
+        # 5. SpeedApp & 1337x configuration + parsing + magnet resolution
+        assert filelist.is_configured({"torrent_provider": "1337x"}) is True
+        assert filelist.provider_label({"torrent_provider": "1337x"}) == "1337x"
+        assert filelist.is_configured({"torrent_provider": "speedapp", "speedapp_token": "tok123"}) is True
+        assert filelist.is_configured({"torrent_provider": "speedapp", "speedapp_token": ""}) is False
+        assert filelist.provider_label({"torrent_provider": "speedapp"}) == "SpeedApp"
+
+        sample_sa = json.dumps({"data": [
+            {"id": 9001, "name": "Dune.Part.Two.2024.2160p.WEB-DL.mkv", "size": 18 * 1024 ** 3, "seeders": 85, "leechers": 5, "download_volume_factor": 0, "imdb_id": "tt15239678", "category": {"name": "Movies 4K"}},
+            {"id": 9002, "name": "Dune.Part.Two.2024.720p.WEBRip.mkv", "size": 1024 ** 3, "seeders": 40, "leechers": 2, "category": "Movies HD"},
+        ]}).encode("utf-8")
+        urllib.request.urlopen = lambda req, timeout=16: _FakeResp(sample_sa)
+        sa_res = filelist.search_speedapp("Dune", "tok123")
+        assert len(sa_res) == 1 and sa_res[0]["id"] == "sa:9001" and sa_res[0]["freeleech"] is True and sa_res[0]["imdb"] == "tt15239678"
+
+        sample_1337 = """<table class="table-list"><tbody>
+          <tr><td class="coll-1 name"><a href="/torrent/555123/Dune-2024-2160p-HDR/">Dune.2024.2160p.HDR.WEB-DL</a></td>
+              <td class="coll-2 seeds">310</td><td class="coll-3 leeches">25</td>
+              <td class="coll-date">Dec. 6th '26</td>
+              <td class="coll-4 size mob-uploader">14.5 GB<span class="seeds">310</span></td></tr>
+          <tr><td class="coll-1 name"><a href="/torrent/555124/Dune-2024-720p/">Dune.2024.720p.WEBRip</a></td>
+              <td class="coll-2 seeds">90</td><td class="coll-3 leeches">10</td>
+              <td class="coll-4 size">1.2 GB</td></tr>
+        </tbody></table>"""
+        x_res = filelist._parse_1337x_html(sample_1337, "https://1337x.to")
+        assert len(x_res) == 1 and x_res[0]["seeders"] == 310 and x_res[0]["size_gb"] == 14.5 and x_res[0]["details_url"].endswith("/torrent/555123/Dune-2024-2160p-HDR/")
+
+        urllib.request.urlopen = lambda req, timeout=14: _FakeResp(b'<a href="magnet:?xt=urn:btih:0123456789abcdef&amp;dn=Dune">Magnet</a>')
+        mag = filelist._resolve_1337x_magnet("https://1337x.to/torrent/555123/Dune-2024-2160p-HDR/")
+        assert mag.startswith("magnet:?xt=urn:btih:0123456789abcdef&dn=Dune")
+    finally:
+        urllib.request.urlopen = orig_open
+
+
+def test_bug_report_dialog_and_privacy():
+    import json
+    import urllib.request
+    from app.ui.bug_report_dialog import (
+        BugReportDialog, build_github_issue_url, collect_diagnostics, sanitize_log_text, submit_bug_report,
+    )
+    from PySide6.QtWidgets import QApplication
+
+    raw = r"Error in C:\Users\denis\AppData\Local\TVStreamer passkey=SUPERSECRET123 api_key=MYKEY99"
+    clean = sanitize_log_text(raw)
+    assert "denis" not in clean and "SUPERSECRET123" not in clean and "MYKEY99" not in clean
+
+    diag = collect_diagnostics(dict(config.DEFAULTS), tv_name="Samsung CU7172", include_logs=False)
+    assert "Samsung CU7172" in diag and "Metadata=TMDB" in diag
+
+    url = build_github_issue_url("Test bug", "Body details")
+    assert url.startswith("https://github.com/DenisMiau/TV-Streamer/issues/new?") and "labels=bug" in url
+
+    # Direct submit: rejects non-HTTPS & LAN endpoints
+    for bad in ("http://formspree.io/f/abc", "https://127.0.0.1/hook"):
+        try:
+            submit_bug_report(bad, "T", "B")
+            raise AssertionError(f"Expected RuntimeError for {bad}")
+        except RuntimeError:
+            pass
+
+    seen_reqs = []
+
+    class _FakeResp:
+        def read(self, n=-1):
+            return b'{"success": true}'
+        def __enter__(self):
+            return self
+        def __exit__(self, *a):
+            pass
+
+    orig_open = urllib.request.urlopen
+    try:
+        def fake_open(req, timeout=15):
+            seen_reqs.append((req.full_url, json.loads(req.data.decode("utf-8"))))
+            return _FakeResp()
+        urllib.request.urlopen = fake_open
+        submit_bug_report("1111-2222-3333", "Bug title", "Details", contact="test@example.com")
+        assert seen_reqs[-1][0] == "https://api.web3forms.com/submit" and seen_reqs[-1][1]["access_key"] == "1111-2222-3333"
+        submit_bug_report("https://formspree.io/f/xyz123", "Bug 2", "Details 2")
+        assert seen_reqs[-1][0] == "https://formspree.io/f/xyz123" and seen_reqs[-1][1]["message"] == "Details 2"
+    finally:
+        urllib.request.urlopen = orig_open
+
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    QApplication.instance() or QApplication([])
+    st = dict(config.DEFAULTS)
+    st["bug_report_key"] = "1111-2222-3333"
+    dlg = BugReportDialog(st, "ro", tv_name="Sony Bravia")
+    dlg.title_edit.setText("Subtitrare lipsa")
+    dlg.desc_edit.setPlainText("Nu apare subtitrarea RO")
+    title, body = dlg._compose()
+    assert "Subtitrare lipsa" in title and "Nu apare subtitrarea RO" in body and "Sony Bravia" in body
+    dlg.close()
+
+
 if __name__ == "__main__":
     test_lan_ip()
     test_bandwidth_manual_and_cooldown()
@@ -592,4 +879,7 @@ if __name__ == "__main__":
     test_updater()
     test_dovi_and_media_badges()
     test_speed_and_security_hardening()
+    test_onboarding_quick_setup_and_tour()
+    test_multi_api_providers()
+    test_bug_report_dialog_and_privacy()
     print("ALL IMPROVEMENT TESTS PASSED")

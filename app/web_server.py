@@ -467,7 +467,7 @@ const I18N = {
     dl_url_btn: '+ URL', dl_url_prompt: 'Enter link (http://, https://, or magnet:):', dl_url_started: 'Downloading from URL…', dl_url_done: n => `Downloaded: ${n}`, dl_magnet_ok: 'Magnet link opened in torrent client',
     fl_search_ph: 'Search FileList…', fl_search: 'Search', fl_popular: 'Most Downloaded', fl_latest: 'Recently Added', fl_searching: 'Searching FileList…', fl_none: 'No torrents found',
     fl_cat_video: 'Movies & Series', fl_cat_mhd: 'Movies HD', fl_cat_m4k: 'Movies 4K', fl_cat_shd: 'Series HD', fl_cat_s4k: 'Series 4K', fl_cat_all: 'All',
-    fl_details_tip: 'View details', fl_open_comments: 'Comments on FileList ↗', fl_dl_btn: 'Download', fl_genres: 'Genres', fl_cast: 'Cast', fl_director: 'Director', fl_no_ov: 'No description available.',
+    fl_details_tip: 'View details', fl_open_comments: 'View on FileList ↗', fl_dl_btn: 'Download', fl_genres: 'Genres', fl_cast: 'Cast', fl_director: 'Director', fl_no_ov: 'No description available.',
     fl_reviews_hdr: 'Viewer Reviews (TMDB)', fl_reviews_loading: 'Loading reviews…', fl_reviews_none: 'No reviews available.',
     pop_hdr: 'Popular Now', pop_trending: 'All platforms', pop_foryou: 'For You', pop_movies: 'Movies', pop_series: 'Series', pop_only_fl: 'Downloadable on FileList',
     pop_genres: ['All genres','Action','Comedy','Horror','Thriller','Drama','Sci-Fi','Animation','Romance','Adventure','Crime','Fantasy','Family','Documentary'],
@@ -505,7 +505,7 @@ const I18N = {
     dl_url_btn: '+ Link', dl_url_prompt: 'Introdu link-ul (http://, https:// sau magnet:):', dl_url_started: 'Se descarcă de pe link…', dl_url_done: n => `Descărcat: ${n}`, dl_magnet_ok: 'Link-ul magnet a fost deschis în clientul de torrent',
     fl_search_ph: 'Caută pe FileList…', fl_search: 'Caută', fl_popular: 'Cele mai descărcate', fl_latest: 'Nou adăugate', fl_searching: 'Se caută pe FileList…', fl_none: 'Nu s-au găsit torrente',
     fl_cat_video: 'Filme & Seriale', fl_cat_mhd: 'Filme HD', fl_cat_m4k: 'Filme 4K', fl_cat_shd: 'Seriale HD', fl_cat_s4k: 'Seriale 4K', fl_cat_all: 'Toate',
-    fl_details_tip: 'Vezi detalii', fl_open_comments: 'Comentarii pe FileList ↗', fl_dl_btn: 'Descarcă', fl_genres: 'Genuri', fl_cast: 'Actori', fl_director: 'Regizor', fl_no_ov: 'Nicio descriere disponibilă.',
+    fl_details_tip: 'Vezi detalii', fl_open_comments: 'Vezi pe FileList ↗', fl_dl_btn: 'Descarcă', fl_genres: 'Genuri', fl_cast: 'Actori', fl_director: 'Regizor', fl_no_ov: 'Nicio descriere disponibilă.',
     fl_reviews_hdr: 'Recenzii spectatori (TMDB)', fl_reviews_loading: 'Se încarcă recenziile…', fl_reviews_none: 'Nu există recenzii disponibile.',
     pop_hdr: 'Populare acum', pop_trending: 'Toate platformele', pop_foryou: 'Pentru tine', pop_movies: 'Filme', pop_series: 'Seriale', pop_only_fl: 'Doar pe FileList',
     pop_genres: ['Toate genurile','Acțiune','Comedie','Horror','Thriller','Dramă','SF','Animație','Romantic','Aventură','Crimă','Fantezie','Familie','Documentar'],
@@ -567,7 +567,9 @@ function applyLang(){
   $('btnViewList').textContent = T('view_list');
   $('btnViewGrid').classList.toggle('active', viewMode === 'grid');
   $('btnViewList').classList.toggle('active', viewMode === 'list');
-  $('flQuery').placeholder = T('fl_search_ph');
+  $('btnSearchOS').textContent = subProvLabel;
+  $('hdrFl').textContent = torProvLabel;
+  $('flQuery').placeholder = T('fl_search_ph').replace('FileList', torProvLabel);
   $('btnFlSearch').textContent = T('fl_search');
   $('btnFlPopular').textContent = T('fl_popular');
   $('btnFlLatest').textContent = T('fl_latest');
@@ -584,13 +586,14 @@ function applyLang(){
   $('flQual').options[1].textContent = T('fl_qual_1080');
   $('flQual').options[2].textContent = T('fl_qual_4k');
   $('lblOnlyFl').textContent = T('fl_only_fl');
+  if($('flOnlyFl') && $('flOnlyFl').parentElement) $('flOnlyFl').parentElement.classList.toggle('hidden', torProv === 'yts' || torProv === '1337x');
   $('popType').options[0].textContent = T('pop_movies');
   $('popType').options[1].textContent = T('pop_series');
   (T('pop_genres') || []).forEach((g, idx) => { if($('popGenre').options[idx]) $('popGenre').options[idx].textContent = g; });
-  $('lblPopOnlyFl').textContent = T('pop_only_fl');
+  $('lblPopOnlyFl').textContent = T('pop_only_fl').replace('FileList', torProvLabel);
   $('btnPopLoad').textContent = T('pop_load');
   $('navHome').textContent = T('nav_home');
-  $('navSearch').textContent = T('nav_search');
+  $('navSearch').textContent = torProvLabel;
   $('navPopular').textContent = T('nav_popular');
   $('btnPlayerAdv').textContent = T('player_adv');
   $('filter').placeholder = T('search_ph');
@@ -612,6 +615,8 @@ async function setLang(code){
   try { await api('/api/lang', {lang: code}); } catch(e){}
 }
 let popLoaded = false, flLoaded = false, flEnabled = false;
+let torProv = 'filelist', torProvLabel = 'FileList', subProvLabel = 'OpenSubtitles';
+let lastCfgSig = '', lastFoldersKey = '', lastMetaProv = '';
 function setPage(p){
   $('pageHome').classList.toggle('hidden', p !== 'home');
   $('pageSearch').classList.toggle('hidden', p !== 'search');
@@ -640,13 +645,32 @@ function applyTheme(t, tid){
   };
   Object.entries(map).forEach(([k, v]) => { if(v) r.setProperty(k, v); });
 }
-async function initLang(){
+async function initLang(isLiveSync){
   try {
     const d = await api('/api/lang');
-    if(d.lang && I18N[d.lang] && !localStorage.getItem('tvs_lang')) lang = d.lang;
+    const prevTor = torProv, prevFlEn = flEnabled, prevFolders = lastFoldersKey, prevMeta = lastMetaProv;
+    if(d.lang && I18N[d.lang] && (isLiveSync || !localStorage.getItem('tvs_lang'))) lang = d.lang;
     flEnabled = !!d.filelist_configured;
+    if(d.torrent_provider) torProv = d.torrent_provider;
+    if(d.torrent_provider_label) torProvLabel = d.torrent_provider_label;
+    if(d.subtitle_provider_label) subProvLabel = d.subtitle_provider_label;
+    if(d.folders_key !== undefined) lastFoldersKey = d.folders_key;
+    if(d.metadata_provider) lastMetaProv = d.metadata_provider;
+    if(d.cfg_sig) lastCfgSig = d.cfg_sig;
     $('navSearch').classList.toggle('hidden', !flEnabled);
     if(d.theme) applyTheme(d.theme, d.theme_id);
+    if(isLiveSync){
+      if(torProv !== prevTor || flEnabled !== prevFlEn){
+        flResults = [];
+        flLoaded = false;
+        if(!flEnabled && !$('pageSearch').classList.contains('hidden')) setPage('home');
+        else if(flEnabled && !$('pageSearch').classList.contains('hidden')) searchFL($('flQuery').value.trim() ? 'search' : 'latest');
+        if(popItems.length) renderPopPage();
+      }
+      if(lastFoldersKey !== prevFolders || lastMetaProv !== prevMeta){
+        loadLib();
+      }
+    }
   } catch(e){}
   applyLang();
 }
@@ -863,7 +887,7 @@ async function translatePickedSub(){
 async function searchOS(){
   if(pickedId === null) return;
   $('btnSearchOS').disabled = true;
-  $('status').textContent = T('searching_os');
+  $('status').textContent = T('searching_os').replace('OpenSubtitles', subProvLabel);
   try {
     const d = await api('/api/opensubtitles?id=' + pickedId);
     osResults = (d.results || []).slice(0, 10);
@@ -1134,8 +1158,14 @@ function openFlModal(idx){
     r.upload_date || ''
   ].filter(Boolean);
   $('flmStats').textContent = stats.join('  •  ') + (r.small_description ? '  —  ' + r.small_description : '');
-  $('flmWeb').href = 'https://filelist.io/details.php?id=' + encodeURIComponent(r.id);
-  $('flmWeb').textContent = T('fl_open_comments');
+  const webUrl = r.details_url || (torProv === 'filelist' ? ('https://filelist.io/details.php?id=' + encodeURIComponent(r.id)) : '');
+  if(webUrl.startsWith('https://') || webUrl.startsWith('http://')){
+    $('flmWeb').href = webUrl;
+    $('flmWeb').textContent = T('fl_open_comments').replace('FileList', torProvLabel);
+    $('flmWeb').classList.remove('hidden');
+  } else {
+    $('flmWeb').classList.add('hidden');
+  }
   $('flmDl').textContent = T('fl_dl_btn');
   $('flmClose').textContent = T('close');
   $('flmDl').onclick = () => { $('flModal').classList.add('hidden'); downloadFL(r.id, idx); };
@@ -1202,7 +1232,7 @@ async function loadPopular(){
         + (ov ? `<div class="fl-rel">${esc(ov)}</div>` : '')
         + `</div>`
         + `<div class="fl-actions">`
-        + (flEnabled ? `<button class="primary sm" onclick="findPopOnFL(${idx})">${T('pop_find_fl')}</button>` : '')
+        + (flEnabled ? `<button class="primary sm" onclick="findPopOnFL(${idx})">${esc(T('pop_find_fl').replace('FileList', torProvLabel))}</button>` : '')
         + `<button class="sm" onclick="openPopTrailer(${idx})">▶ Trailer</button>`
         + `</div>`
         + `</div>`;
@@ -1259,6 +1289,12 @@ async function poll(){
   try {
     lastStatus = await api('/api/status');
     renderStatus(lastStatus);
+    if(lastStatus.cfg_sig && lastCfgSig && lastStatus.cfg_sig !== lastCfgSig){
+      lastCfgSig = lastStatus.cfg_sig;
+      initLang(true);
+    } else if(lastStatus.cfg_sig && !lastCfgSig){
+      lastCfgSig = lastStatus.cfg_sig;
+    }
   } catch(e){}
 }
 function renderSys(d){
@@ -1753,9 +1789,9 @@ class WebRemoteServer:
                         idx = int((qs.get("id") or [""])[0])
                         item_path = srv._get_item(idx)
                         settings = srv._settings_getter()
-                        api_key = (settings.get("opensubtitles_api_key") or "").strip()
+                        sub_prov, api_key = opensubtitles.active_credentials(settings)
                         pref = settings.get("preferred_subtitle") or "rum"
-                        results = opensubtitles.search(item_path, api_key, pref)
+                        results = opensubtitles.search(item_path, api_key, pref, provider=sub_prov)
                         self._json(200, {"results": results})
                     elif parsed.path == "/api/queue":
                         with srv._lock:
@@ -1765,9 +1801,26 @@ class WebRemoteServer:
                         settings = srv._settings_getter()
                         lang = settings.get("ui_language", "en")
                         theme_id = settings.get("ui_theme", "default")
+                        folders_key = "|".join(settings.get("folders") or [])
+                        cfg_sig = "|".join((
+                            str(lang), str(theme_id),
+                            "1" if filelist.is_configured(settings) else "0",
+                            filelist.active_provider(settings),
+                            opensubtitles.active_credentials(settings)[0],
+                            tmdb.provider_label(settings),
+                            str(settings.get("preferred_subtitle") or "rum"),
+                            folders_key,
+                        ))
                         self._json(200, {
                             "lang": lang if lang in ("en", "ro") else "en",
                             "filelist_configured": filelist.is_configured(settings),
+                            "torrent_provider": filelist.active_provider(settings),
+                            "torrent_provider_label": filelist.provider_label(settings),
+                            "subtitle_provider": opensubtitles.active_credentials(settings)[0],
+                            "subtitle_provider_label": opensubtitles.provider_label(settings),
+                            "metadata_provider": tmdb.provider_label(settings),
+                            "folders_key": folders_key,
+                            "cfg_sig": cfg_sig,
                             "theme_id": theme_id,
                             "theme": themes.theme_tokens(theme_id),
                         })
@@ -1789,16 +1842,20 @@ class WebRemoteServer:
                         cat = (qs.get("cat") or ["video"])[0]
                         mode = (qs.get("mode") or ["search"])[0]
                         if mode == "popular":
-                            results = filelist.popular(
-                                settings.get("fl_user", ""), settings.get("fl_passkey", ""), category=cat
-                            )
+                            results = filelist.popular_provider(settings, category=cat)
                         else:
-                            results = filelist.search(
-                                q, settings.get("fl_user", ""), settings.get("fl_passkey", ""), category=cat
-                            )
+                            results = filelist.search_provider(q, settings, category=cat)
                         rec_id = filelist.pick_recommended_id(results)
+                        cache_map = getattr(srv, "_fl_result_cache", None)
+                        if cache_map is None:
+                            cache_map = {}
+                            srv._fl_result_cache = cache_map
                         for r in results:
                             r["recommended"] = (r["id"] == rec_id)
+                            cache_map[str(r["id"])] = r
+                        if len(cache_map) > 1000:
+                            for old_k in list(cache_map.keys())[:-500]:
+                                cache_map.pop(old_k, None)
                         self._json(200, {"results": results})
                     elif parsed.path == "/api/imdb_reviews":
                         imdb_id = (qs.get("imdb") or [""])[0]
@@ -1955,12 +2012,24 @@ class WebRemoteServer:
                         folders = srv._extra_folders or srv._settings_getter().get("folders", [])
                         self._json(200, sysinfo.collect(folders))
                     elif parsed.path == "/api/status":
+                        st_cfg = srv._settings_getter()
+                        cfg_sig = "|".join((
+                            str(st_cfg.get("ui_language", "en")),
+                            str(st_cfg.get("ui_theme", "default")),
+                            "1" if filelist.is_configured(st_cfg) else "0",
+                            filelist.active_provider(st_cfg),
+                            opensubtitles.active_credentials(st_cfg)[0],
+                            tmdb.provider_label(st_cfg),
+                            str(st_cfg.get("preferred_subtitle") or "rum"),
+                            "|".join(st_cfg.get("folders") or []),
+                        ))
                         r = srv._renderer()
                         rem = max(0, int(srv.sleep_deadline - time.time())) if srv.sleep_mode == "minutes" else 0
                         if not r:
                             self._json(200, {
                                 "state": "NO_TV", "title": "", "position": 0, "duration": 0,
                                 "volume": None, "sleep_mode": srv.sleep_mode, "sleep_remaining": rem,
+                                "cfg_sig": cfg_sig,
                             })
                             return
                         prev_state = srv.last_state
@@ -2037,6 +2106,7 @@ class WebRemoteServer:
                         self._json(200, {
                             **st, "title": srv.playing_title, "volume": vol,
                             "sleep_mode": srv.sleep_mode, "sleep_remaining": rem,
+                            "cfg_sig": cfg_sig,
                         })
                     else:
                         self.send_error(404)
@@ -2128,13 +2198,15 @@ class WebRemoteServer:
                         idx = int(body["id"])
                         path = srv._get_item(idx)
                         settings = srv._settings_getter()
-                        api_key = (settings.get("opensubtitles_api_key") or "").strip()
-                        file_id = int(body["file_id"])
+                        _, api_key = opensubtitles.active_credentials(settings)
+                        raw_fid = body["file_id"]
+                        file_id = raw_fid if str(raw_fid).startswith("subdl:") else int(raw_fid)
                         slang = re.sub(r"[^A-Za-z0-9_-]", "", str(body.get("lang") or "ro"))[:12] or "ro"
                         stem = os.path.splitext(path)[0]
                         dest = f"{stem}.{slang}.srt"
                         if not os.access(os.path.dirname(path), os.W_OK):
-                            dest = os.path.join(config.CACHE_DIR, f"os_{file_id}.srt")
+                            safe_fid = re.sub(r"[^A-Za-z0-9_-]", "_", str(file_id))[:32]
+                            dest = os.path.join(config.CACHE_DIR, f"os_{safe_fid}.srt")
                         saved = opensubtitles.download_srt(file_id, api_key, dest)
                         self._json(200, {
                             "ok": True,
@@ -2159,14 +2231,18 @@ class WebRemoteServer:
                         )
                         self._json(200, {"ok": True})
                     elif self.path == "/api/filelist/download":
-                        tid = int(body["id"])
+                        raw_id = body["id"]
                         settings = srv._settings_getter()
                         save_dir = filelist.resolve_save_dir(
                             str(body.get("name") or ""), str(body.get("category") or ""), settings
                         )
-                        _, target = filelist.download_torrent_by_id(
-                            tid, settings.get("fl_passkey", ""), save_dir=save_dir, settings=settings
-                        )
+                        cached_res = (getattr(srv, "_fl_result_cache", None) or {}).get(str(raw_id))
+                        if cached_res:
+                            _, target = filelist.download_result(cached_res, settings, save_dir=save_dir)
+                        else:
+                            _, target = filelist.download_torrent_by_id(
+                                int(raw_id), settings.get("fl_passkey", ""), save_dir=save_dir, settings=settings
+                            )
                         self._json(200, {"ok": True, "name": os.path.basename(target)})
                     elif self.path == "/api/play":
                         idx = int(body["id"])

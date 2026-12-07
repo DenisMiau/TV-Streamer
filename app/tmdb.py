@@ -138,7 +138,73 @@ def _translate_overview_ro(text: str) -> str:
         return text
 
 
-def fetch_by_imdb(imdb_id: str, is_tv: bool = False, api_key: str = "", ui_lang: str = "en"):
+def _fetch_omdb(title, year, is_tv, api_key, cache_key, ui_lang="en", imdb_id=""):
+    """Fetch movie/TV metadata from OMDb API (omdbapi.com) and cache poster locally."""
+    api_key = (api_key or "").strip()
+    if not api_key:
+        return None
+    params = {"apikey": api_key, "plot": "short"}
+    if imdb_id:
+        params["i"] = imdb_id
+    else:
+        params["t"] = title
+        params["type"] = "series" if is_tv else "movie"
+        if year:
+            params["y"] = year
+    url = f"https://www.omdbapi.com/?{urllib.parse.urlencode(params)}"
+    req = urllib.request.Request(url, headers={"Accept": "application/json", "User-Agent": "TVStreamer/1.0"})
+    try:
+        with urllib.request.urlopen(req, timeout=8) as r:
+            data = json.loads(r.read().decode("utf-8"))
+    except Exception:  # noqa: BLE001
+        return None
+    if not isinstance(data, dict) or str(data.get("Response")).lower() != "true":
+        return None
+
+    poster_url = (data.get("Poster") or "").strip()
+    if poster_url.upper() == "N/A":
+        poster_url = ""
+    poster_local = _download_poster(poster_url, os.path.join(TMDB_CACHE, cache_key + ".jpg"))
+    overview = (data.get("Plot") or "").strip()
+    if overview.upper() == "N/A":
+        overview = ""
+    if overview and ui_lang == "ro":
+        overview = _translate_overview_ro(overview)
+    try:
+        rating = round(float(data.get("imdbRating") or 0), 1)
+    except (TypeError, ValueError):
+        rating = 0.0
+    split_csv = lambda s: [x.strip() for x in str(s or "").split(",") if x.strip() and x.strip().upper() != "N/A"]
+    rt = (data.get("Runtime") or "").strip()
+    if rt.upper() == "N/A":
+        rt = ""
+    return {
+        "title": (data.get("Title") or title or "").strip(),
+        "year": str(data.get("Year") or "")[:4],
+        "rating": rating,
+        "runtime": rt,
+        "genres": split_csv(data.get("Genre"))[:5],
+        "director": split_csv(data.get("Director"))[:3],
+        "cast": split_csv(data.get("Actors"))[:6],
+        "overview": overview,
+        "poster_path": poster_local,
+        "backdrop_path": "",
+    }
+
+
+def provider_label(settings: dict) -> str:
+    prov = str((settings or {}).get("metadata_provider") or "tmdb").strip().lower()
+    return {"tmdb": "TMDB", "omdb": "OMDb", "cinemeta": "Cinemeta"}.get(prov, "TMDB")
+
+
+def _resolve_metadata_provider(provider=None, omdb_api_key=""):
+    if provider is not None:
+        return str(provider or "tmdb").strip().lower(), (omdb_api_key or "").strip()
+    st = config.load_settings()
+    return str(st.get("metadata_provider") or "tmdb").strip().lower(), (omdb_api_key or st.get("omdb_api_key") or "").strip()
+
+
+def fetch_by_imdb(imdb_id: str, is_tv: bool = False, api_key: str = "", ui_lang: str = "en", provider: str | None = None, omdb_api_key: str = ""):
     """Fetch {title, year, rating, runtime, genres, director, cast, overview, poster_path} by IMDb ID (cached).
 
     Uses TMDB in ui_lang (ro-RO / en-US) when api_key is set, with automatic Romanian translation fallback
@@ -157,7 +223,8 @@ def fetch_by_imdb(imdb_id: str, is_tv: bool = False, api_key: str = "", ui_lang:
     api_key = (api_key or "").strip()
 
     os.makedirs(TMDB_CACHE, exist_ok=True)
-    meta_file = os.path.join(TMDB_CACHE, f"imdb_{imdb_id}_{ui_lang}.json")
+    prov, omdb_key = _resolve_metadata_provider(provider, omdb_api_key)
+    meta_file = os.path.join(TMDB_CACHE, f"imdb_{prov}_{imdb_id}_{ui_lang}.json")
     poster_local = os.path.join(TMDB_CACHE, f"imdb_{imdb_id}.jpg")
     if os.path.isfile(meta_file):
         try:
@@ -168,8 +235,15 @@ def fetch_by_imdb(imdb_id: str, is_tv: bool = False, api_key: str = "", ui_lang:
         except (OSError, ValueError):
             pass
 
-    # 1. Try TMDB first when API key is configured (gives native Romanian descriptions & genres)
-    if api_key:
+    # 0. OMDb provider when explicitly selected
+    if prov == "omdb" and omdb_key:
+        info = _fetch_omdb("", None, is_tv, omdb_key, f"imdb_{imdb_id}", ui_lang=ui_lang, imdb_id=imdb_id)
+        if info:
+            _write_json_atomic(meta_file, info)
+            return info
+
+    # 1. Try TMDB first when provider is TMDB and API key is configured
+    if prov == "tmdb" and api_key:
         try:
             find_url = f"https://api.themoviedb.org/3/find/{urllib.parse.quote(imdb_id)}?external_source=imdb_id&language={lang_param}"
             found = _request_json(find_url, api_key)
@@ -764,15 +838,17 @@ def fetch_recommendations(history_paths, api_key: str = "", ui_lang: str = "en",
     return items
 
 
-def cached_info(path, api_key="", ui_lang="en"):
+def cached_info(path, api_key="", ui_lang="en", provider=None):
     """Fast disk-cache-only lookup for {title, year, rating, overview, poster_path, backdrop_path}."""
     api_key = (api_key or "").strip()
     title, year, is_tv = parse_media_query(path)
     if not title:
         return None
     lang_param = "ro-RO" if ui_lang == "ro" else "en-US"
-    for provider in (("tmdb", "cinemeta") if api_key else ("cinemeta", "tmdb")):
-        key = hashlib.sha1(f"{provider}|{title.lower()}|{year}|{is_tv}|{lang_param}".encode("utf-8")).hexdigest()
+    pref, _ = _resolve_metadata_provider(provider)
+    order = [pref] + [p for p in ("tmdb", "omdb", "cinemeta") if p != pref]
+    for prov in order:
+        key = hashlib.sha1(f"{prov}|{title.lower()}|{year}|{is_tv}|{lang_param}".encode("utf-8")).hexdigest()
         meta_file = os.path.join(TMDB_CACHE, key + ".json")
         if os.path.isfile(meta_file):
             try:
@@ -785,19 +861,23 @@ def cached_info(path, api_key="", ui_lang="en"):
     return None
 
 
-def fetch_info(path, api_key="", ui_lang="en"):
+def fetch_info(path, api_key="", ui_lang="en", provider=None, omdb_api_key=""):
     """Return dict {title, year, rating, overview, poster_path} or None.
 
-    Uses TMDB when api_key is provided, otherwise falls back to free Cinemeta (no key needed).
+    Supports selectable metadata providers: 'tmdb' (default), 'omdb', or 'cinemeta' (free, no key).
     """
     api_key = (api_key or "").strip()
     title, year, is_tv = parse_media_query(path)
     if not title:
         return None
     lang_param = "ro-RO" if ui_lang == "ro" else "en-US"
-    provider = "tmdb" if api_key else "cinemeta"
+    prov, omdb_key = _resolve_metadata_provider(provider, omdb_api_key)
+    if prov == "tmdb" and not api_key:
+        prov = "cinemeta"
+    elif prov == "omdb" and not omdb_key:
+        prov = "cinemeta"
     os.makedirs(TMDB_CACHE, exist_ok=True)
-    key = hashlib.sha1(f"{provider}|{title.lower()}|{year}|{is_tv}|{lang_param}".encode("utf-8")).hexdigest()
+    key = hashlib.sha1(f"{prov}|{title.lower()}|{year}|{is_tv}|{lang_param}".encode("utf-8")).hexdigest()
     meta_file = os.path.join(TMDB_CACHE, key + ".json")
 
     if os.path.isfile(meta_file):
@@ -808,7 +888,16 @@ def fetch_info(path, api_key="", ui_lang="en"):
         except (OSError, ValueError):
             pass
 
-    if not api_key:
+    if prov == "omdb":
+        info = _fetch_omdb(title, year, is_tv, omdb_key, key, ui_lang=ui_lang)
+        if not info:
+            info = _fetch_cinemeta(title, year, is_tv, key)
+            if info and ui_lang == "ro" and info.get("overview"):
+                info["overview"] = _translate_overview_ro(info["overview"])
+        _write_json_atomic(meta_file, info or {})
+        return info
+
+    if prov == "cinemeta" or not api_key:
         info = _fetch_cinemeta(title, year, is_tv, key)
         if info and ui_lang == "ro" and info.get("overview"):
             info["overview"] = _translate_overview_ro(info["overview"])

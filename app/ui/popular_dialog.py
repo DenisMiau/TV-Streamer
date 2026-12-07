@@ -202,7 +202,8 @@ class PopularDialog(QDialog):
         self.genre_combo.currentIndexChanged.connect(self._reset_and_load)
         bar.addWidget(self.genre_combo)
 
-        self.only_fl_check = QCheckBox(t("popular_only_fl"))
+        self._prov_label = filelist.provider_label(settings)
+        self.only_fl_check = QCheckBox(t("popular_only_prov", prov=self._prov_label))
         self.only_fl_check.toggled.connect(self._reset_and_load)
         bar.addWidget(self.only_fl_check)
 
@@ -336,7 +337,7 @@ class PopularDialog(QDialog):
             self.list_widget.scrollToTop()
             for it in items:
                 card = _PopularCard(
-                    it, self.t("popular_find_fl"), self.t("trailer_btn"),
+                    it, self.t("popular_find_prov", prov=self._prov_label), self.t("trailer_btn"),
                     self._find_on_fl, self._open_trailer,
                     theme_id=self.settings.get("ui_theme", "default"),
                     parent=self.list_widget,
@@ -475,7 +476,7 @@ class PopularDialog(QDialog):
                 tid = int(key.split("_", 1)[1])
         api_key = (self.settings.get("tmdb_api_key") or "").strip()
         if tid and api_key:
-            self._set_status(self.t("fl_searching"))
+            self._set_status(self.t("tor_searching_prov", prov=self._prov_label))
             self._run(
                 tmdb.fetch_imdb_id, tid, item.get("media_type", "movie"), api_key,
                 done=lambda resolved, fb=fallback: (

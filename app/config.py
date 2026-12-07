@@ -26,9 +26,19 @@ DEFAULTS = {
     "web_remote_enabled": False,
     "web_remote_port": 8780,
     "embed_subtitles": False,  # Remux chosen subtitle directly into MKV (for Vortex / older TVs)
+    "onboarding_done": False,  # First-run Quick Setup & Tour completed/dismissed
+    "bug_report_key": "",      # Optional Web3Forms access key or Formspree https:// endpoint
     "auto_delete_watched_days": 0,  # 0 = disabled; otherwise send to Recycle Bin after N days
     "tmdb_api_key": "",
+    "metadata_provider": "tmdb",  # "tmdb", "omdb", "cinemeta"
+    "omdb_api_key": "",
     "opensubtitles_api_key": "",
+    "subtitle_provider": "opensubtitles",  # "opensubtitles", "subdl"
+    "subdl_api_key": "",
+    "torrent_provider": "filelist",  # "filelist", "speedapp", "1337x", "torznab", "yts"
+    "speedapp_token": "",
+    "torznab_url": "",
+    "torznab_api_key": "",
     "fl_user": "",
     "fl_passkey": "",
     "bt_download_dir": "",

@@ -139,6 +139,7 @@ jobs:
           QT_QPA_PLATFORM: offscreen
           TVSTREAMER_TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
           TVSTREAMER_OPENSUBTITLES_API_KEY: ${{ secrets.OPENSUBTITLES_API_KEY }}
+          TVSTREAMER_BUG_REPORT_KEY: ${{ secrets.BUG_REPORT_KEY }}
         run: |
           python build_exe.py --with-keys
 

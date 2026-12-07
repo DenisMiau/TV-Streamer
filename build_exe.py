@@ -28,6 +28,7 @@ PORTABLE_KEYS = (
     "auto_play_next",
     "web_remote_enabled",
     "embed_subtitles",
+    "bug_report_key",
 )
 
 
@@ -60,10 +61,13 @@ def make_bundled_defaults():
         current = config.load_settings()
     env_tmdb = os.environ.get("TVSTREAMER_TMDB_API_KEY", "").strip()
     env_osub = os.environ.get("TVSTREAMER_OPENSUBTITLES_API_KEY", "").strip()
+    env_bug = os.environ.get("TVSTREAMER_BUG_REPORT_KEY", "").strip()
     if env_tmdb:
         current["tmdb_api_key"] = env_tmdb
     if env_osub:
         current["opensubtitles_api_key"] = env_osub
+    if env_bug:
+        current["bug_report_key"] = env_bug
     subset = {k: current[k] for k in PORTABLE_KEYS if k in current and current[k] != ""}
     with open(BUNDLED_CFG, "w", encoding="utf-8") as f:
         json.dump(subset, f, indent=2, ensure_ascii=False)

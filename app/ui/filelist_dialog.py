@@ -94,7 +94,7 @@ class _TrackedSeriesDialog(QDialog):
         self.list_w.clear()
         tracked = self.settings.get("tracked_series") or []
         if not tracked:
-            it = QListWidgetItem(self.t("fl_tracked_empty"))
+            it = QListWidgetItem(self.t("fl_tracked_empty", prov=filelist.provider_label(self.settings)))
             it.setFlags(Qt.NoItemFlags)
             self.list_w.addItem(it)
             self.rem_btn.setEnabled(False)
@@ -161,7 +161,9 @@ class _TorrentDetailsDialog(QDialog):
         self.setWindowTitle(t("fl_details_title"))
         _restore_dialog_size(self, settings, "torrent_details", 820, 680)
         info = info or {}
-        details_url = f"{filelist.BASE_URL}/details.php?id={result['id']}"
+        details_url = result.get("details_url") or (
+            f"{filelist.BASE_URL}/details.php?id={result['id']}" if str(result.get("provider", "filelist")) == "filelist" else ""
+        )
 
         root = QVBoxLayout(self)
         root.setSpacing(12)
@@ -288,25 +290,27 @@ class _TorrentDetailsDialog(QDialog):
         root.addWidget(rev_hdr)
         self.rev_scroll = QScrollArea()
         self.rev_scroll.setWidgetResizable(True)
-        self.rev_scroll.setMaximumHeight(165)
+        self.rev_scroll.setMinimumHeight(150)
         self.rev_scroll.setStyleSheet(
             "QScrollArea { background: #121726; border: 1px solid #26314c; border-radius: 12px; }"
         )
         self.rev_wrap = QWidget()
         self.rev_lay = QVBoxLayout(self.rev_wrap)
-        self.rev_lay.setContentsMargins(8, 8, 8, 8)
-        self.rev_lay.setSpacing(6)
+        self.rev_lay.setContentsMargins(10, 10, 10, 10)
+        self.rev_lay.setSpacing(8)
         self.rev_status = QLabel(t("fl_reviews_loading"))
-        self.rev_status.setStyleSheet("color: #8a93a0; font-size: 8.8pt;")
+        self.rev_status.setStyleSheet("color: #8a93a0; font-size: 9.2pt;")
         self.rev_lay.addWidget(self.rev_status)
         self.rev_lay.addStretch()
         self.rev_scroll.setWidget(self.rev_wrap)
-        root.addWidget(self.rev_scroll)
+        root.addWidget(self.rev_scroll, 1)
 
         btns = QHBoxLayout()
-        web_btn = QPushButton(t("fl_open_comments"))
-        web_btn.clicked.connect(lambda: webbrowser.open(details_url))
-        btns.addWidget(web_btn)
+        prov_name = filelist.provider_label(settings)
+        if details_url and details_url.startswith(("http://", "https://")):
+            web_btn = QPushButton(t("tor_open_page", prov=prov_name))
+            web_btn.clicked.connect(lambda: webbrowser.open(details_url))
+            btns.addWidget(web_btn)
         trailer_btn = QPushButton(t("trailer_btn"))
         trailer_btn.clicked.connect(lambda: self._open_trailer(result, info, settings))
         btns.addWidget(trailer_btn)
@@ -364,21 +368,21 @@ class _TorrentDetailsDialog(QDialog):
         # Insert review cards before the trailing stretch
         for r in reviews:
             card = QFrame()
-            card.setStyleSheet("background: #171d2e; border: 1px solid #26314c; border-radius: 12px;")
+            card.setStyleSheet("QFrame { background: #171d2e; border: 1px solid #26314c; border-radius: 12px; }")
             cl = QVBoxLayout(card)
-            cl.setContentsMargins(8, 6, 8, 6)
-            cl.setSpacing(3)
+            cl.setContentsMargins(12, 10, 12, 10)
+            cl.setSpacing(5)
             hdr_parts = [r.get("author") or "User"]
             if r.get("rating") is not None:
                 hdr_parts.append(f"★ {r['rating']}/10")
             if r.get("date"):
                 hdr_parts.append(r["date"])
             hl = QLabel("  •  ".join(hdr_parts))
-            hl.setStyleSheet("color: #f0c05a; font-weight: 600; font-size: 8.6pt;")
+            hl.setStyleSheet("border: none; background: transparent; color: #f0c05a; font-weight: 600; font-size: 9.2pt;")
             cl.addWidget(hl)
             body = QLabel(r.get("content") or "")
             body.setWordWrap(True)
-            body.setStyleSheet("color: #d4dae3; font-size: 8.6pt;")
+            body.setStyleSheet("border: none; background: transparent; color: #e2e6ee; font-size: 9.5pt;")
             cl.addWidget(body)
             self.rev_lay.insertWidget(self.rev_lay.count() - 1, card)
 
@@ -548,7 +552,8 @@ class FileListDialog(QDialog):
         t = lambda k, **kw: i18n.tr(self.lang, k, **kw)
         self.t = t
 
-        self.setWindowTitle(t("fl_title"))
+        self._prov_label = filelist.provider_label(settings)
+        self.setWindowTitle(t("tor_title_prov", prov=self._prov_label))
         _restore_dialog_size(self, settings, "filelist", 1180, 760)
 
         root = QVBoxLayout(self)
@@ -600,6 +605,7 @@ class FileListDialog(QDialog):
 
         self.fl_only_check = QCheckBox(t("fl_only_fl"))
         self.fl_only_check.toggled.connect(self._apply_filters)
+        self.fl_only_check.setVisible(filelist.active_provider(settings) not in ("yts", "1337x"))
         filt.addWidget(self.fl_only_check)
         filt.addStretch()
 
@@ -674,10 +680,8 @@ class FileListDialog(QDialog):
         self.status_lbl.setStyleSheet("color: #ff6b6b;" if error else "color: #9aa4b2;")
 
     def _do_search(self, mode="search"):
-        user = (self.settings.get("fl_user") or "").strip()
-        passkey = (self.settings.get("fl_passkey") or "").strip()
-        if not user or not passkey:
-            self._set_status(self.t("fl_not_configured"), error=True)
+        if not filelist.is_configured(self.settings):
+            self._set_status(filelist.not_configured_hint(self.settings, self.lang), error=True)
             return
         query = self.query_edit.text().strip() if mode == "search" else ""
         cat = self.cat_combo.currentData() or "video"
@@ -686,7 +690,7 @@ class FileListDialog(QDialog):
         self.search_btn.setEnabled(False)
         self.popular_btn.setEnabled(False)
         self.latest_btn.setEnabled(False)
-        self._set_status(self.t("fl_searching"))
+        self._set_status(self.t("tor_searching_prov", prov=self._prov_label))
 
         def done(results):
             if gen != self._search_gen:
@@ -707,9 +711,9 @@ class FileListDialog(QDialog):
             self._set_status(msg, error=True)
 
         if mode == "popular":
-            self._run(filelist.popular, user, passkey, cat, done=done, failed=failed)
+            self._run(filelist.popular_provider, self.settings, cat, done=done, failed=failed)
         else:
-            self._run(filelist.search, query, user, passkey, cat, done=done, failed=failed)
+            self._run(filelist.search_provider, query, self.settings, cat, done=done, failed=failed)
 
     def _apply_filters(self):
         self._page = 1
@@ -828,13 +832,13 @@ class FileListDialog(QDialog):
 
     def _open_tracked_manager(self):
         def check_now(done_cb):
-            self._set_status(self.t("fl_searching"))
+            self._set_status(self.t("tor_searching_prov", prov=self._prov_label))
             self._run(
                 filelist.check_tracked_series, self.settings,
                 done=lambda found: (
                     done_cb(),
                     self._set_status(
-                        self.t("notify_new_ep", name=found[0]["torrent"]["name"]) if found else self.t("fl_no_results")
+                        self.t("notify_new_ep", prov=self._prov_label, name=found[0]["torrent"]["name"]) if found else self.t("fl_no_results")
                     ),
                 ),
                 failed=lambda msg: (done_cb(), self._set_status(msg, error=True)),
@@ -856,7 +860,6 @@ class FileListDialog(QDialog):
             self._download_result(r, btn)
 
     def _download_result(self, r: dict, btn=None):
-        passkey = (self.settings.get("fl_passkey") or "").strip()
         save_dir = filelist.resolve_save_dir(r.get("name", ""), r.get("category", ""), self.settings)
         if btn:
             btn.setEnabled(False)
@@ -878,6 +881,6 @@ class FileListDialog(QDialog):
                 except RuntimeError:
                     pass
             self._set_status(msg, error=True)
-            QMessageBox.warning(self, self.t("fl_title"), msg)
+            QMessageBox.warning(self, self.t("tor_title_prov", prov=self._prov_label), msg)
 
-        self._run(filelist.download_torrent_by_id, r["id"], passkey, None, None, save_dir, self.settings, done=done, failed=failed)
+        self._run(filelist.download_result, r, self.settings, None, None, save_dir, done=done, failed=failed)

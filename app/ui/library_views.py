@@ -6,7 +6,7 @@ import re
 from PySide6.QtCore import QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QLinearGradient, QPainter, QPainterPath, QPixmap
 from PySide6.QtWidgets import (
-    QFrame, QGridLayout, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QPushButton,
+    QFrame, QGridLayout, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QProgressBar, QPushButton,
     QScrollArea, QSizePolicy, QStackedWidget, QVBoxLayout, QWidget,
 )
 
@@ -219,6 +219,160 @@ class _PosterCard(QFrame):
         super().mouseDoubleClickEvent(event)
 
 
+class _EpisodeRowCard(QFrame):
+    """Modern Plex/Infuse-style episode card with number/status badge, quality pills, and 1-click Play."""
+
+    clicked = Signal(str)
+    double_clicked = Signal(str)
+    play_clicked = Signal(str)
+    context_requested = Signal(str, object)
+
+    def __init__(self, ep: dict, ep_num: int, series_title: str, lang: str = "ro", theme_id: str = "default", parent=None):
+        super().__init__(parent)
+        self.path = ep["path"]
+        self._selected = False
+        self._theme_id = theme_id
+        self.setObjectName("epCard")
+        self.setCursor(Qt.PointingHandCursor)
+        self.setFixedHeight(66)
+
+        c = themes.theme_tokens(theme_id)
+        watched = bool(ep.get("watched"))
+        resume_txt = (ep.get("resume_txt") or "").strip()
+
+        row = QHBoxLayout(self)
+        row.setContentsMargins(12, 8, 12, 8)
+        row.setSpacing(12)
+
+        # Left: rounded episode number / watched badge
+        num_lbl = QLabel("✓" if watched else f"{ep_num:02d}")
+        num_lbl.setFixedSize(40, 40)
+        num_lbl.setAlignment(Qt.AlignCenter)
+        if watched:
+            num_lbl.setStyleSheet(
+                "background: rgba(34, 197, 94, 0.16); color: #4ade80; "
+                "border: 1.5px solid rgba(34, 197, 94, 0.55); border-radius: 10px; "
+                "font-weight: 800; font-size: 12pt;"
+            )
+        elif resume_txt:
+            num_lbl.setStyleSheet(
+                "background: rgba(245, 158, 11, 0.16); color: #fbbf24; "
+                "border: 1.5px solid rgba(245, 158, 11, 0.6); border-radius: 10px; "
+                "font-weight: 700; font-size: 10.5pt;"
+            )
+        else:
+            num_lbl.setStyleSheet(
+                f"background: {c['btn']}; color: {c['text']}; "
+                f"border: 1px solid {c['btn_border']}; border-radius: 10px; "
+                f"font-weight: 700; font-size: 10.5pt;"
+            )
+        row.addWidget(num_lbl)
+
+        # Middle: clean episode title + metadata pills
+        mid = QVBoxLayout()
+        mid.setContentsMargins(0, 1, 0, 1)
+        mid.setSpacing(4)
+
+        raw_label = ep.get("label") or os.path.basename(self.path)
+        display_title = raw_label
+        # Strip redundant series title prefix if SxxEyy is present (e.g. "Breaking Bad S01E02" -> "S01E02")
+        if series_title and display_title.lower().startswith(series_title.lower()):
+            rest = display_title[len(series_title):].lstrip(" .-_:")
+            if rest and _EP_RE.search(rest):
+                display_title = rest
+
+        title_lbl = QLabel(display_title)
+        title_lbl.setStyleSheet(
+            f"border: none; background: transparent; font-weight: 600; font-size: 9.8pt; "
+            f"color: {c['muted'] if watched else c['text']};"
+        )
+        mid.addWidget(title_lbl)
+
+        meta_row = QHBoxLayout()
+        meta_row.setContentsMargins(0, 0, 0, 0)
+        meta_row.setSpacing(5)
+
+        def _pill(text: str, bg: str, fg: str):
+            lbl = QLabel(text)
+            lbl.setStyleSheet(
+                f"background: {bg}; color: {fg}; border: none; border-radius: 4px; "
+                f"padding: 1px 6px; font-size: 7.5pt; font-weight: 700;"
+            )
+            meta_row.addWidget(lbl)
+
+        for b in config.media_badges(self.path):
+            if b == "4K":
+                _pill("4K", "rgba(59, 130, 246, 0.22)", "#93c5fd")
+            elif b == "HDR":
+                _pill("HDR", "rgba(245, 158, 11, 0.22)", "#fcd34d")
+            elif b == "RO":
+                _pill("RO", "rgba(34, 197, 94, 0.20)", "#86efac")
+            else:
+                _pill(b, c["btn"], c["muted"])
+
+        if resume_txt:
+            _pill(resume_txt, "rgba(245, 158, 11, 0.20)", "#fbbf24")
+        elif watched:
+            _pill("Văzut" if lang == "ro" else "Watched", "rgba(34, 197, 94, 0.14)", "#4ade80")
+
+        try:
+            sz_gb = os.path.getsize(self.path) / (1024 ** 3)
+            if sz_gb >= 0.05:
+                sz_lbl = QLabel(f"{sz_gb:.2f} GB" if sz_gb < 10 else f"{sz_gb:.1f} GB")
+                sz_lbl.setStyleSheet(f"border: none; background: transparent; color: {c['muted']}; font-size: 8.2pt;")
+                meta_row.addWidget(sz_lbl)
+        except OSError:
+            pass
+
+        meta_row.addStretch()
+        mid.addLayout(meta_row)
+        row.addLayout(mid, 1)
+
+        # Right: 1-click Play button
+        play_btn = QPushButton()
+        play_btn.setFixedSize(34, 34)
+        play_btn.setCursor(Qt.PointingHandCursor)
+        play_btn.setIcon(icons.icon("play", c["text"], 14))
+        play_btn.setToolTip(i18n.tr(lang, "history_play_again"))
+        play_btn.setStyleSheet(
+            f"QPushButton {{ background: {c['btn']}; border: 1px solid {c['btn_border']}; border-radius: 17px; padding: 0; }}"
+            f"QPushButton:hover {{ background: {c['primary_a']}; border-color: {c['primary_a']}; }}"
+        )
+        play_btn.clicked.connect(lambda: self.play_clicked.emit(self.path))
+        row.addWidget(play_btn)
+
+        self._apply_style()
+
+    def set_selected(self, sel: bool):
+        if self._selected != sel:
+            self._selected = sel
+            self._apply_style()
+
+    def _apply_style(self):
+        c = themes.theme_tokens(self._theme_id)
+        if self._selected:
+            self.setStyleSheet(
+                f"QFrame#epCard {{ background: {c['card_hover']}; border: 1.5px solid {c['primary_a']}; border-radius: 12px; }}"
+            )
+        else:
+            self.setStyleSheet(
+                f"QFrame#epCard {{ background: {c['card']}; border: 1px solid {c['card_border']}; border-radius: 12px; }}"
+                f"QFrame#epCard:hover {{ background: {c['card_hover']}; border: 1px solid {c['card_hover_border']}; }}"
+            )
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.LeftButton:
+            self.clicked.emit(self.path)
+        elif event.button() == Qt.RightButton:
+            self.context_requested.emit(self.path, event.globalPosition().toPoint())
+        super().mousePressEvent(event)
+
+    def mouseDoubleClickEvent(self, event):
+        if event.button() == Qt.LeftButton:
+            self.double_clicked.emit(self.path)
+        super().mouseDoubleClickEvent(event)
+
+
 class PosterGridView(QWidget):
     """Responsive poster grid with inline Series season/episode drill-down."""
 
@@ -261,7 +415,7 @@ class PosterGridView(QWidget):
         self.scroll.setWidget(self.grid_host)
         self.stack.addWidget(self.scroll)
 
-        # Page 1: Series Season / Episode drill-down
+        # Page 1: Series Season / Episode drill-down (Plex/Infuse style)
         ser_page = QWidget()
         sl = QVBoxLayout(ser_page)
         sl.setContentsMargins(2, 4, 6, 4)
@@ -273,23 +427,66 @@ class PosterGridView(QWidget):
         self.back_btn.setCursor(Qt.PointingHandCursor)
         self.back_btn.clicked.connect(self._close_series)
         top_bar.addWidget(self.back_btn)
+        top_bar.addStretch()
+        sl.addLayout(top_bar)
+
+        # Series Header Card: poster + title + season stats + progress bar + 1-click Continue/Play
+        self.ser_header = QFrame()
+        self.ser_header.setObjectName("card")
+        sh = QHBoxLayout(self.ser_header)
+        sh.setContentsMargins(14, 12, 16, 12)
+        sh.setSpacing(14)
+
+        self.ser_poster_lbl = QLabel()
+        self.ser_poster_lbl.setFixedSize(60, 90)
+        self.ser_poster_lbl.setAlignment(Qt.AlignCenter)
+        sh.addWidget(self.ser_poster_lbl)
+
+        sh_mid = QVBoxLayout()
+        sh_mid.setSpacing(5)
         self.ser_title_lbl = QLabel("")
         stf = QFont()
         stf.setPointSize(13)
         stf.setBold(True)
         self.ser_title_lbl.setFont(stf)
-        top_bar.addWidget(self.ser_title_lbl, 1)
-        sl.addLayout(top_bar)
+        self.ser_title_lbl.setWordWrap(True)
+        sh_mid.addWidget(self.ser_title_lbl)
+
+        self.ser_meta_lbl = QLabel("")
+        self.ser_meta_lbl.setStyleSheet("font-size: 9pt; border: none; background: transparent;")
+        sh_mid.addWidget(self.ser_meta_lbl)
+
+        self.ser_progress = QProgressBar()
+        self.ser_progress.setFixedHeight(6)
+        self.ser_progress.setTextVisible(False)
+        self.ser_progress.setRange(0, 100)
+        sh_mid.addWidget(self.ser_progress)
+        sh_mid.addStretch()
+        sh.addLayout(sh_mid, 1)
+
+        self.ser_play_next_btn = QPushButton()
+        self.ser_play_next_btn.setObjectName("playButton")
+        self.ser_play_next_btn.setCursor(Qt.PointingHandCursor)
+        self.ser_play_next_btn.clicked.connect(self._play_next_in_season)
+        sh.addWidget(self.ser_play_next_btn, 0, Qt.AlignVCenter)
+        sl.addWidget(self.ser_header)
 
         self.season_row = QHBoxLayout()
         self.season_row.setSpacing(6)
         sl.addLayout(self.season_row)
 
         self.ep_list = QListWidget()
-        self.ep_list.setContextMenuPolicy(Qt.CustomContextMenu)
-        self.ep_list.customContextMenuRequested.connect(self._ep_context)
-        self.ep_list.itemSelectionChanged.connect(self._ep_selected)
-        self.ep_list.itemDoubleClicked.connect(lambda it: it.data(Qt.UserRole) and self.item_activated.emit(it.data(Qt.UserRole)))
+        self.ep_list.setSpacing(6)
+        self.ep_list.setVerticalScrollMode(QListWidget.ScrollPerPixel)
+        self.ep_list.setSelectionMode(QListWidget.NoSelection)
+        self.ep_list.setFocusPolicy(Qt.NoFocus)
+        self.ep_list.setStyleSheet(
+            "QListWidget { background: transparent; border: none; outline: none; }"
+            "QListWidget::item { background: transparent; border: none; padding: 0px; }"
+            "QListWidget::item:selected { background: transparent; }"
+        )
+        self._ep_cards: list[_EpisodeRowCard] = []
+        self._season_next_ep: str | None = None
         sl.addWidget(self.ep_list, 1)
         self.stack.addWidget(ser_page)
 
@@ -347,6 +544,23 @@ class PosterGridView(QWidget):
         card = self._cards_by_key.get(key)
         if card is not None:
             card.set_poster(poster_path)
+        if self._active_series is not None and self._active_series.get("key") == key:
+            self._active_series["poster_path"] = poster_path
+            self._set_series_poster(poster_path)
+
+    def _set_series_poster(self, poster_path: str):
+        c = themes.theme_tokens(self._theme_id)
+        if poster_path and os.path.isfile(poster_path):
+            pm = _round_pixmap(QPixmap(poster_path), 60, 90, radius=8)
+            if not pm.isNull():
+                self.ser_poster_lbl.setStyleSheet("border: none; background: transparent;")
+                self.ser_poster_lbl.setPixmap(pm)
+                return
+        self.ser_poster_lbl.setPixmap(QPixmap())
+        self.ser_poster_lbl.setText("📺")
+        self.ser_poster_lbl.setStyleSheet(
+            f"background: {c['input_bg']}; border: 1px solid {c['card_border']}; border-radius: 8px; font-size: 20pt;"
+        )
 
     def set_selected_path(self, path: str | None):
         self._selected_path = path
@@ -354,6 +568,8 @@ class PosterGridView(QWidget):
         for card in self._cards:
             if not card.entry.get("is_series"):
                 card.set_selected(bool(norm and os.path.normcase(card.entry["path"]) == norm))
+        for ecard in self._ep_cards:
+            ecard.set_selected(bool(norm and os.path.normcase(ecard.path) == norm))
 
     def _calc_cols(self) -> int:
         avail = max(200, self.scroll.viewport().width() - 16)
@@ -401,7 +617,10 @@ class PosterGridView(QWidget):
         entry = self._active_series
         if not entry:
             return
+        c = themes.theme_tokens(self._theme_id)
         self.ser_title_lbl.setText(entry["title"])
+        self._set_series_poster(entry.get("poster_path", ""))
+
         # Group episodes by season number
         seasons: dict[int, list[dict]] = {}
         for ep in entry.get("episodes") or []:
@@ -417,7 +636,8 @@ class PosterGridView(QWidget):
             if it.widget():
                 it.widget().deleteLater()
         for sn in s_nums:
-            btn = QPushButton(i18n.tr(self._lang, "series_season", n=sn))
+            cnt = len(seasons[sn])
+            btn = QPushButton(f"{i18n.tr(self._lang, 'series_season', n=sn)} ({cnt})")
             btn.setObjectName("filterPill")
             btn.setProperty("active", sn == self._active_season)
             btn.setCursor(Qt.PointingHandCursor)
@@ -426,7 +646,7 @@ class PosterGridView(QWidget):
         self.season_row.addStretch()
 
         self.ep_list.clear()
-        c = themes.theme_tokens(self._theme_id)
+        self._ep_cards.clear()
         eps = list(seasons.get(self._active_season, []))
 
         def _ep_sort_key(e):
@@ -434,32 +654,68 @@ class PosterGridView(QWidget):
             return (int(m.group(2)) if m else 999999, e["label"].lower())
 
         eps.sort(key=_ep_sort_key)
+
+        watched_cnt = sum(1 for e in eps if e.get("watched"))
+        total_cnt = len(eps)
+        pct = int(round((watched_cnt / total_cnt) * 100)) if total_cnt else 0
+        season_lbl = i18n.tr(self._lang, "series_season", n=self._active_season)
+        eps_lbl = i18n.tr(self._lang, "series_episodes_count", n=total_cnt)
+        w_word = "văzute" if self._lang == "ro" else "watched"
+        year_part = f"{entry['year']}  ·  " if entry.get("year") else ""
+        self.ser_meta_lbl.setText(f"{year_part}{season_lbl}  ·  {eps_lbl}  ·  {watched_cnt}/{total_cnt} {w_word}")
+        self.ser_meta_lbl.setStyleSheet(f"color: {c['muted']}; font-size: 9pt; border: none; background: transparent;")
+
+        bar_color = "#22c55e" if pct >= 100 else c["primary_a"]
+        self.ser_progress.setValue(pct)
+        self.ser_progress.setStyleSheet(
+            f"QProgressBar {{ background: {c['slider_groove']}; border: none; border-radius: 3px; }}"
+            f"QProgressBar::chunk {{ background: {bar_color}; border-radius: 3px; }}"
+        )
+
+        # Pick best episode for 1-click Play/Continue button
+        next_ep = next((e for e in eps if e.get("resume_txt") and not e.get("watched")), None)
+        if next_ep is None:
+            next_ep = next((e for e in eps if not e.get("watched")), eps[0] if eps else None)
+        self._season_next_ep = next_ep["path"] if next_ep else None
+        self.ser_play_next_btn.setVisible(bool(self._season_next_ep))
+        if next_ep:
+            m_n = _EP_RE.search(os.path.basename(next_ep["path"]))
+            ep_tag = f"E{int(m_n.group(2)):02d}" if m_n else ""
+            verb = ("Continuă" if next_ep.get("resume_txt") else "Redă") if self._lang == "ro" else ("Resume" if next_ep.get("resume_txt") else "Play")
+            self.ser_play_next_btn.setIcon(icons.icon("play", "#ffffff", 13))
+            self.ser_play_next_btn.setText(f" {verb} {ep_tag}".strip())
+
+        norm_sel = os.path.normcase(self._selected_path) if self._selected_path else ""
         for idx, ep in enumerate(eps, 1):
             m = _EP_RE.search(os.path.basename(ep["path"]))
             num = int(m.group(2)) if m else idx
-            done_mark = "  ✓" if ep.get("watched") else ""
-            label = f"{num}.  {ep['label']}{done_mark}"
-            if ep.get("resume_txt"):
-                label += f"   ·  {ep['resume_txt']}"
-            it = QListWidgetItem(label)
-            it.setData(Qt.UserRole, ep["path"])
-            if ep.get("watched"):
-                it.setForeground(QColor(c["muted"]))
-            self.ep_list.addItem(it)
+            card = _EpisodeRowCard(
+                ep, num, entry.get("title", ""), lang=self._lang, theme_id=self._theme_id, parent=self.ep_list,
+            )
+            if norm_sel and os.path.normcase(ep["path"]) == norm_sel:
+                card.set_selected(True)
+            card.clicked.connect(self._on_ep_card_click)
+            card.double_clicked.connect(self.item_activated.emit)
+            card.play_clicked.connect(self.item_activated.emit)
+            card.context_requested.connect(self.item_context_menu.emit)
+            row_item = QListWidgetItem(self.ep_list)
+            row_item.setData(Qt.UserRole, ep["path"])
+            row_item.setSizeHint(QSize(0, 68))
+            self.ep_list.addItem(row_item)
+            self.ep_list.setItemWidget(row_item, card)
+            self._ep_cards.append(card)
+
+    def _play_next_in_season(self):
+        if self._season_next_ep:
+            self.item_activated.emit(self._season_next_ep)
+
+    def _on_ep_card_click(self, path: str):
+        self.set_selected_path(path)
+        self.item_selected.emit(path)
 
     def _pick_season(self, sn: int):
         self._active_season = sn
         self._render_series()
-
-    def _ep_selected(self):
-        items = self.ep_list.selectedItems()
-        if items and items[0].data(Qt.UserRole):
-            self.item_selected.emit(items[0].data(Qt.UserRole))
-
-    def _ep_context(self, pos):
-        it = self.ep_list.itemAt(pos)
-        if it and it.data(Qt.UserRole):
-            self.item_context_menu.emit(it.data(Qt.UserRole), self.ep_list.viewport().mapToGlobal(pos))
 
 
 class HistoryView(QWidget):
