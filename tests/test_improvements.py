@@ -1078,6 +1078,11 @@ javascript:alert(1)
     assert config.remove_from_collection(cst, "Marvel", r"D:\Movies\IronMan.mkv") is True
     assert "Marvel" not in cst["collections"]
 
+    # Clean ASS/SSA tags (e.g. {\an8}) from SRT before sending to Smart TV
+    raw_srt = b"1\n00:00:01,000 --> 00:00:04,000\n{\\an8}[In Elvish] {\\i1}Namari\xc3\xab{\\i0}\n"
+    cleaned_srt = subtitles.clean_srt_for_tv(raw_srt)
+    assert b"{\\an8}" not in cleaned_srt and b"{\\i1}" not in cleaned_srt and b"[In Elvish] Namari" in cleaned_srt
+
 
 if __name__ == "__main__":
     test_lan_ip()

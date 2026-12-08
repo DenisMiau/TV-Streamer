@@ -42,9 +42,23 @@ def _fmt_ms(total_ms):
     return f"{h:02}:{m:02}:{s:02},{ms:03}"
 
 
+_ASS_TAG_RE = re.compile(r"\{\\[^}]+\}")
+
+
+def clean_srt_for_tv(srt_bytes: bytes) -> bytes:
+    """Strip ASS/SSA override tags (e.g. {\\an8}, {\\pos(...)}) that Smart TVs render literally over DLNA."""
+    if not srt_bytes or b"{\\" not in srt_bytes:
+        return srt_bytes
+    text = srt_bytes.decode("utf-8", "replace")
+    return _ASS_TAG_RE.sub("", text).encode("utf-8")
+
+
 def shift_srt(srt_bytes: bytes, offset_seconds: float) -> bytes:
     """Shift all cues in an SRT byte buffer by offset_seconds (positive = later, negative = earlier)."""
-    if not srt_bytes or abs(offset_seconds) < 1e-6:
+    if not srt_bytes:
+        return srt_bytes
+    srt_bytes = clean_srt_for_tv(srt_bytes)
+    if abs(offset_seconds) < 1e-6:
         return srt_bytes
     delta_ms = int(round(offset_seconds * 1000))
     text = srt_bytes.decode("utf-8", "replace")

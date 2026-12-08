@@ -52,6 +52,9 @@ class MediaEntry:
         self.ext = os.path.splitext(path)[1].lower()
         self.mime = MIME_TYPES.get(self.ext, "video/mpeg")
         self.size = os.path.getsize(path)
+        if srt_bytes:
+            from . import subtitles
+            srt_bytes = subtitles.clean_srt_for_tv(srt_bytes)
         self.srt_bytes = srt_bytes
         self.token = secrets.token_hex(12)
 
