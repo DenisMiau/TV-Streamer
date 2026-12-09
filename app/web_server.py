@@ -2475,7 +2475,8 @@ class WebRemoteServer:
                             return
                         if iptv.needs_ytdlp(stream_url):
                             stream_url = iptv.resolve_stream_url(stream_url)
-                        entry = srv.media_server.publish_live(stream_url, ch_name)
+                        live_fmt = "mp4" if getattr(r, "is_chromecast", False) else "ts"
+                        entry = srv.media_server.publish_live(stream_url, ch_name, fmt=live_fmt)
                         local_ip = dlna.local_ip_towards(r.ip)
                         live_url, didl = srv.media_server.didl_live(entry, local_ip)
                         r.load(live_url, didl)

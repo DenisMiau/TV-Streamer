@@ -88,14 +88,15 @@ def _align_ts_offset(fh, offset: int) -> int:
 class LiveEntry:
     """Live TV stream backed by a continuous rolling MPEG-TS timeshift file for instant rewind & LIVE jump."""
 
-    def __init__(self, stream_url: str, title: str = "Live TV"):
+    def __init__(self, stream_url: str, title: str = "Live TV", fmt: str = "ts"):
         self.url = stream_url
         self.title = title or "Live TV"
-        self.mime = "video/mp2t"
+        self.fmt = "mp4" if fmt == "mp4" else "ts"
+        self.mime = "video/mp4" if self.fmt == "mp4" else "video/mp2t"
         self.token = secrets.token_hex(12)
         ts_dir = os.path.join(config.CACHE_DIR, "timeshift")
         os.makedirs(ts_dir, exist_ok=True)
-        self.file_path = os.path.join(ts_dir, f"{self.token}.ts")
+        self.file_path = os.path.join(ts_dir, f"{self.token}.{self.fmt}")
         self._lock = threading.Lock()
         self._stop_ev = threading.Event()
         self._proc = None
@@ -131,9 +132,11 @@ class LiveEntry:
                 "-af", "aresample=async=1:first_pts=0",
                 "-avoid_negative_ts", "make_zero",
                 "-max_interleave_delta", "0",
-                "-mpegts_flags", "+resend_headers",
-                "-f", "mpegts", "pipe:1",
             ]
+            if self.fmt == "mp4":
+                cmd += ["-movflags", "frag_keyframe+empty_moov+default_base_moof", "-f", "mp4", "pipe:1"]
+            else:
+                cmd += ["-mpegts_flags", "+resend_headers", "-f", "mpegts", "pipe:1"]
             self._proc = subprocess.Popen(
                 cmd,
                 stdout=subprocess.PIPE,
@@ -255,9 +258,9 @@ class MediaServer:
             self.entries[entry.token] = entry
         return entry
 
-    def publish_live(self, stream_url: str, title: str = "Live TV"):
+    def publish_live(self, stream_url: str, title: str = "Live TV", fmt: str = "ts"):
         self.stop_live()
-        entry = LiveEntry(stream_url, title)
+        entry = LiveEntry(stream_url, title, fmt=fmt)
         with self._lock:
             self.entries.clear()
             self.live_entries.clear()
@@ -266,8 +269,8 @@ class MediaServer:
 
     def didl_live(self, entry: LiveEntry, local_ip: str, offset: int | None = None):
         suffix = f"?offset={max(0, int(offset))}" if offset is not None else ""
-        media_url = f"http://{local_ip}:{self.port}/live/{entry.token}.ts{suffix}"
-        protocol_info = f"http-get:*:video/mp2t:{DLNA_LIVE_FLAGS}"
+        media_url = f"http://{local_ip}:{self.port}/live/{entry.token}.{entry.fmt}{suffix}"
+        protocol_info = f"http-get:*:{entry.mime}:{DLNA_LIVE_FLAGS}"
         return media_url, (
             '<DIDL-Lite xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/" '
             'xmlns:dc="http://purl.org/dc/elements/1.1/" '
@@ -329,7 +332,7 @@ class MediaServer:
                     self.send_error(403, "Local network access only")
                     return
                 parsed = urllib.parse.urlparse(self.path)
-                m_live = re.match(r"^/live/([0-9a-f]+)\.ts$", parsed.path)
+                m_live = re.match(r"^/live/([0-9a-f]+)\.(ts|mp4)$", parsed.path)
                 if m_live:
                     with server_self._lock:
                         live_entry = server_self.live_entries.get(m_live.group(1))
@@ -435,7 +438,7 @@ class MediaServer:
                     self.send_error(503, "FFmpeg not available")
                     return
                 self.send_response(200)
-                self.send_header("Content-Type", "video/mp2t")
+                self.send_header("Content-Type", live_entry.mime)
                 self.send_header("Access-Control-Allow-Origin", "*")
                 self.send_header("transferMode.dlna.org", "Streaming")
                 self.send_header("contentFeatures.dlna.org", DLNA_LIVE_FLAGS)
@@ -458,7 +461,7 @@ class MediaServer:
                     return
                 try:
                     with open(live_entry.file_path, "rb") as fh:
-                        aligned = _align_ts_offset(fh, start_offset) if start_offset > 0 else 0
+                        aligned = _align_ts_offset(fh, start_offset) if (start_offset > 0 and live_entry.fmt == "ts") else start_offset
                         fh.seek(aligned)
                         while not live_entry._stop_ev.is_set():
                             chunk = fh.read(65536)

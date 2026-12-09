@@ -1189,7 +1189,8 @@ class MainWindow(QMainWindow):
         r = self.current_renderer
         if not r:
             return
-        entry = self.server.publish_live(stream_url, title)
+        live_fmt = "mp4" if getattr(r, "is_chromecast", False) else "ts"
+        entry = self.server.publish_live(stream_url, title, fmt=live_fmt)
         local_ip = dlna.local_ip_towards(r.ip)
         url, didl = self.server.didl_live(entry, local_ip)
         self.playing_path = None
