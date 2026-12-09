@@ -3288,9 +3288,14 @@ class MainWindow(QMainWindow):
     def play_tv_and_pc(self):
         if not self.selected_path or not self.current_renderer:
             return
-        if not vlc_sync.find_vlc():
-            QMessageBox.information(self, config.APP_NAME, self.t("play_tv_pc_no_vlc"))
-            return
+        if not vlc_sync.find_vlc(self.settings.get("vlc_path", "")):
+            picked, _ = QFileDialog.getOpenFileName(
+                self, self.t("play_tv_pc_no_vlc"), "", "VLC (vlc.exe);;Executables (*.exe)"
+            )
+            if not picked or not os.path.isfile(picked):
+                return
+            self.settings["vlc_path"] = picked
+            self.save_settings()
         self._sync_vlc_next = True
         self.play_selected()
 
@@ -3320,15 +3325,7 @@ class MainWindow(QMainWindow):
         if not target or not os.path.isfile(target):
             return
         path = target
-        vlc = shutil.which("vlc")
-        if not vlc and os.name == "nt":
-            for cand in (
-                r"C:\Program Files\VideoLAN\VLC\vlc.exe",
-                r"C:\Program Files (x86)\VideoLAN\VLC\vlc.exe",
-            ):
-                if os.path.isfile(cand):
-                    vlc = cand
-                    break
+        vlc = vlc_sync.find_vlc(self.settings.get("vlc_path", ""))
         ext_srt = ""
         sub_track_idx = None
         pref = (self.settings.get("preferred_subtitle") or "rum").strip()
@@ -3566,6 +3563,7 @@ class MainWindow(QMainWindow):
                 if self._vlc_sync.launch(
                     orig_path, start_seconds=vlc_start,
                     ext_srt=ext_srt, sub_track_idx=sub_idx, pref_lang=pref,
+                    vlc_path=self.settings.get("vlc_path", ""),
                 ):
                     self.sync_pc_btn.show()
                     QTimer.singleShot(3500, self.sync_vlc_to_tv)

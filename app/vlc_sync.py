@@ -12,18 +12,72 @@ import urllib.request
 log = logging.getLogger(__name__)
 
 
-def find_vlc() -> str:
-    """Locate vlc.exe on Windows or vlc on PATH."""
+def _find_vlc_in_registry() -> str:
+    if os.name != "nt":
+        return ""
+    try:
+        import winreg
+    except ImportError:
+        return ""
+    # 1. VideoLAN\VLC InstallDir
+    for root in (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER):
+        for sub in (r"SOFTWARE\VideoLAN\VLC", r"SOFTWARE\WOW6432Node\VideoLAN\VLC"):
+            try:
+                with winreg.OpenKey(root, sub) as k:
+                    for val_name in ("", "InstallDir"):
+                        try:
+                            val, _ = winreg.QueryValueEx(k, val_name)
+                            if isinstance(val, str) and val:
+                                p = val if val.lower().endswith(".exe") else os.path.join(val, "vlc.exe")
+                                if os.path.isfile(p):
+                                    return p
+                        except OSError:
+                            continue
+            except OSError:
+                continue
+    # 2. App Paths & file association command
+    for root, sub in (
+        (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\vlc.exe"),
+        (winreg.HKEY_CURRENT_USER, r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\vlc.exe"),
+        (winreg.HKEY_CLASSES_ROOT, r"Applications\vlc.exe\shell\open\command"),
+    ):
+        try:
+            with winreg.OpenKey(root, sub) as k:
+                val, _ = winreg.QueryValueEx(k, "")
+                if isinstance(val, str) and val:
+                    cleaned = val.strip()
+                    if cleaned.startswith('"'):
+                        cleaned = cleaned.split('"', 2)[1]
+                    else:
+                        cleaned = cleaned.split()[0]
+                    if os.path.isfile(cleaned):
+                        return cleaned
+        except OSError:
+            continue
+    return ""
+
+
+def find_vlc(custom_path: str = "") -> str:
+    """Locate vlc.exe via custom path, PATH, standard folders, or Windows Registry."""
+    if custom_path and os.path.isfile(custom_path):
+        return custom_path
     vlc = shutil.which("vlc")
     if vlc:
         return vlc
     if os.name == "nt":
+        local_app = os.environ.get("LOCALAPPDATA") or ""
         for cand in (
             r"C:\Program Files\VideoLAN\VLC\vlc.exe",
             r"C:\Program Files (x86)\VideoLAN\VLC\vlc.exe",
+            os.path.join(local_app, "Programs", "VideoLAN", "VLC", "vlc.exe") if local_app else "",
+            r"D:\Program Files\VideoLAN\VLC\vlc.exe",
+            r"D:\VLC\vlc.exe",
         ):
-            if os.path.isfile(cand):
+            if cand and os.path.isfile(cand):
                 return cand
+        reg_vlc = _find_vlc_in_registry()
+        if reg_vlc:
+            return reg_vlc
     return ""
 
 
@@ -86,8 +140,9 @@ class VlcSyncController:
         ext_srt: str = "",
         sub_track_idx: int | None = None,
         pref_lang: str = "",
+        vlc_path: str = "",
     ) -> bool:
-        vlc_exe = find_vlc()
+        vlc_exe = find_vlc(vlc_path)
         if not vlc_exe or not video_path or not os.path.isfile(video_path):
             return False
         self.close()

@@ -55,6 +55,7 @@ DEFAULTS = {
     "discord_webhook_url": "",
     "telegram_bot_token": "",
     "telegram_chat_id": "",
+    "vlc_path": "",
     "library_sort": "name",
     "library_view": "grid",
     "unwatched_only": False,
