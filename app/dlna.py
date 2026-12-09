@@ -252,6 +252,14 @@ def discover(timeout=4.0, local_ip=None):
         if r.avt and (r.name, r.ip) not in seen:
             seen.add((r.name, r.ip))
             found.append(r)
+    try:
+        from . import chromecast
+        for cc in chromecast.discover(timeout=min(3.5, timeout)):
+            if (cc.name, cc.ip) not in seen:
+                seen.add((cc.name, cc.ip))
+                found.append(cc)
+    except Exception:  # noqa: BLE001
+        pass
     return found
 
 
@@ -272,7 +280,15 @@ def probe_ip(ip):
                 return r
         except Exception:  # noqa: BLE001
             continue
-    # Fall back to SSDP and filter by IP
+    # Try direct Google Chromecast probe (port 8009)
+    try:
+        from . import chromecast
+        cc = chromecast.probe_ip(str(addr))
+        if cc:
+            return cc
+    except Exception:  # noqa: BLE001
+        pass
+    # Fall back to SSDP / mDNS discovery and filter by IP
     for r in discover(local_ip=local_ip_towards(str(addr))):
         if r.ip == str(addr):
             return r

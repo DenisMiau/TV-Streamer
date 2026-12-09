@@ -46,6 +46,18 @@ MIME_TYPES = {
 VIDEO_EXTENSIONS = tuple(MIME_TYPES)
 
 
+_SRT_TS_COMMA_RE = re.compile(r"(\d{1,2}:\d{2}:\d{2}),(\d{3})")
+
+
+def srt_to_vtt(srt_bytes: bytes) -> bytes:
+    """Convert UTF-8 SRT bytes to WebVTT (.vtt) for Google Chromecast."""
+    if not srt_bytes:
+        return b"WEBVTT\n\n"
+    text = srt_bytes.decode("utf-8", "replace").replace("\r\n", "\n").replace("\r", "\n").lstrip("\ufeff")
+    vtt = "WEBVTT\n\n" + _SRT_TS_COMMA_RE.sub(r"\1.\2", text)
+    return vtt.encode("utf-8")
+
+
 class MediaEntry:
     def __init__(self, path, srt_bytes=None):
         self.path = path
@@ -305,7 +317,7 @@ class MediaServer:
                 log.debug("HTTP %s %s", self.client_address[0], fmt % args)
 
             def _lookup(self):
-                m = re.match(r"^/media/([0-9a-f]+)/(video\.\w+|sub\.srt)$", self.path)
+                m = re.match(r"^/media/([0-9a-f]+)/(video\.\w+|sub\.srt|sub\.vtt)$", self.path)
                 if not m:
                     return None, None
                 with server_self._lock:
@@ -335,17 +347,20 @@ class MediaServer:
                 if entry is None:
                     self.send_error(404)
                     return
-                if kind == "sub.srt":
+                if kind in ("sub.srt", "sub.vtt"):
                     if not entry.srt_bytes:
                         self.send_error(404)
                         return
+                    is_vtt = (kind == "sub.vtt")
+                    payload = srt_to_vtt(entry.srt_bytes) if is_vtt else entry.srt_bytes
                     self.send_response(200)
-                    self.send_header("Content-Type", "text/srt; charset=utf-8")
-                    self.send_header("Content-Length", str(len(entry.srt_bytes)))
+                    self.send_header("Content-Type", "text/vtt; charset=utf-8" if is_vtt else "text/srt; charset=utf-8")
+                    self.send_header("Access-Control-Allow-Origin", "*")
+                    self.send_header("Content-Length", str(len(payload)))
                     self.send_header("Connection", "close")
                     self.end_headers()
                     if body:
-                        self.wfile.write(entry.srt_bytes)
+                        self.wfile.write(payload)
                     return
                 self._send_media(entry, body)
 
@@ -386,6 +401,7 @@ class MediaServer:
                     code = 206
                 self.send_response(code)
                 self.send_header("Content-Type", entry.mime)
+                self.send_header("Access-Control-Allow-Origin", "*")
                 self.send_header("Accept-Ranges", "bytes")
                 self.send_header("Content-Length", str(end - start + 1))
                 if code == 206:
@@ -420,6 +436,7 @@ class MediaServer:
                     return
                 self.send_response(200)
                 self.send_header("Content-Type", "video/mp2t")
+                self.send_header("Access-Control-Allow-Origin", "*")
                 self.send_header("transferMode.dlna.org", "Streaming")
                 self.send_header("contentFeatures.dlna.org", DLNA_LIVE_FLAGS)
                 self.send_header("Cache-Control", "no-cache")
@@ -453,6 +470,17 @@ class MediaServer:
                             time.sleep(0.05)
                 except (ConnectionResetError, BrokenPipeError, ConnectionAbortedError, OSError):
                     pass
+
+            def do_OPTIONS(self):
+                if not dlna.is_lan_ip(self.client_address[0]):
+                    self.send_error(403, "Local network access only")
+                    return
+                self.send_response(204)
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.send_header("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS")
+                self.send_header("Access-Control-Allow-Headers", "Range, Content-Type")
+                self.send_header("Connection", "close")
+                self.end_headers()
 
             def do_HEAD(self):
                 self._handle(body=False)

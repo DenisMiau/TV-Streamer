@@ -1098,6 +1098,20 @@ javascript:alert(1)
             pass
     assert notify._validate_discord_url("https://discord.com/api/webhooks/123/abc").startswith("https://discord.com/")
 
+    # Chromecast DIDL metadata extraction + WebVTT subtitle conversion & CORS endpoint
+    from app import chromecast
+    from app.media_server import srt_to_vtt
+    sample_didl = (
+        '<DIDL-Lite><item><dc:title>Dune 2</dc:title>'
+        '<res protocolInfo="http-get:*:video/x-mkv:*">http://192.168.1.5:8765/media/abc123/video.mkv</res>'
+        '<res protocolInfo="http-get:*:text/srt:*">http://192.168.1.5:8765/media/abc123/sub.srt</res>'
+        '</item></DIDL-Lite>'
+    )
+    t_cc, m_cc, vtt_cc = chromecast._parse_didl_meta("http://192.168.1.5:8765/media/abc123/video.mkv", sample_didl)
+    assert t_cc == "Dune 2" and m_cc == "video/x-matroska" and vtt_cc.endswith("/sub.vtt")
+    vtt_out = srt_to_vtt(b"1\n00:01:02,345 --> 00:01:05,678\nSalut\n")
+    assert vtt_out.startswith(b"WEBVTT\n\n") and b"00:01:02.345 --> 00:01:05.678" in vtt_out
+
 
 if __name__ == "__main__":
     test_lan_ip()
