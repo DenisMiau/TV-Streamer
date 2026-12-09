@@ -77,13 +77,20 @@ class ChromecastRenderer:
         kwargs = {
             "title": title,
             "stream_type": stream_type,
+            "autoplay": True,
         }
         if vtt_url:
             kwargs["subtitles"] = vtt_url
             kwargs["subtitles_mime"] = "text/vtt"
             kwargs["subtitle_id"] = 1
         mc.play_media(url, mime, **kwargs)
-        mc.block_until_active(timeout=8.0)
+        try:
+            mc.block_until_active(timeout=12.0)
+        except Exception as e:  # noqa: BLE001
+            raise RuntimeError(
+                f"Chromecast nu a putut reda stream-ul de pe PC ({e}). "
+                "Verifică Windows Firewall (Rețea Privată + permite TV Streamer pe portul 8765)."
+            ) from e
         if vtt_url:
             try:
                 mc.enable_subtitle(1)
