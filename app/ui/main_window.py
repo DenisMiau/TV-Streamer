@@ -19,7 +19,7 @@ from PySide6.QtWidgets import (
     QToolButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
-from .. import autostart, config, dlna, filelist, i18n, iptv, mkv, opensubtitles, power, subtitles, themes, tmdb, torrent_engine, transcoder, updater
+from .. import autostart, config, dlna, filelist, i18n, iptv, mkv, notify, opensubtitles, power, subtitles, themes, tmdb, torrent_engine, transcoder, updater
 from ..version import APP_VERSION
 from ..bandwidth import BandwidthManager, expected_torrent_file_sizes, open_torrent_file, written_bytes_on_disk
 from ..languages import language_name, matches_language
@@ -860,6 +860,8 @@ class MainWindow(QMainWindow):
         self.stop_btn = tool(self.stop)
         self.back_btn = tool(lambda: self.skip(-10), "−10s")
         self.fwd_btn = tool(lambda: self.skip(30), "+30s")
+        self.next_ep_btn = tool(self.play_next_episode, "⏭")
+        self.next_ep_btn.hide()
         self.live_jump_btn = QPushButton("🔴 LIVE")
         self.live_jump_btn.setCursor(Qt.PointingHandCursor)
         self.live_jump_btn.setFixedHeight(32)
@@ -1103,6 +1105,8 @@ class MainWindow(QMainWindow):
         self.stop_btn.setToolTip(self.t("tip_stop"))
         self.back_btn.setToolTip(self.t("tip_back_10"))
         self.fwd_btn.setToolTip(self.t("tip_fwd_30"))
+        self.next_ep_btn.setText(self.t("next_ep_btn"))
+        self.next_ep_btn.setToolTip(self.t("next_ep_tip"))
         self.live_jump_btn.setText(self.t("iptv_back_to_live"))
         self.live_jump_btn.setToolTip(self.t("iptv_live_tip"))
         self.mute_btn.setToolTip(self.t("tip_mute"))
@@ -1256,6 +1260,7 @@ class MainWindow(QMainWindow):
                     self.status(msg)
                     if hasattr(self, "tray") and self.tray.isVisible():
                         self.tray.showMessage(config.APP_NAME, msg, self._app_icon, 7000)
+                    self.run(notify.send_notification, dict(self.settings), msg, done=lambda _: None, failed=lambda _: None)
 
         self.run(filelist.check_watchlist, self.settings, done=done, failed=lambda _: None)
 
@@ -1613,6 +1618,7 @@ class MainWindow(QMainWindow):
                 self.status(msg)
                 if hasattr(self, "tray") and self.tray.isVisible():
                     self.tray.showMessage(config.APP_NAME, msg, self._app_icon, 7000)
+                self.run(notify.send_notification, dict(self.settings), msg, done=lambda _: None, failed=lambda _: None)
 
         self.run(filelist.check_tracked_series, self.settings, done=done, failed=lambda _: None)
 
@@ -1676,6 +1682,7 @@ class MainWindow(QMainWindow):
                 self.status(msg)
                 if hasattr(self, "tray") and self.tray.isVisible():
                     self.tray.showMessage(config.APP_NAME, msg, self._app_icon, 6000)
+                self.run(notify.send_notification, dict(self.settings), msg, done=lambda _: None, failed=lambda _: None)
             if not active and self.dl_shutdown_chk.isChecked():
                 self.dl_shutdown_chk.setChecked(False)
                 if self.last_state not in ("PLAYING", "PAUSED_PLAYBACK"):
@@ -3475,6 +3482,7 @@ class MainWindow(QMainWindow):
 
         def done(_):
             self.playing_path = orig_path
+            self.next_ep_btn.setVisible(bool(self._next_episode_path(self.playing_path)))
             self._user_stopped = False
             self._last_position = 0
             self._credits_dwell_sec = 0
@@ -3732,9 +3740,17 @@ class MainWindow(QMainWindow):
         else:
             self._command(r.play, msg=self.t("status_resumed"))
 
+    def play_next_episode(self):
+        if not self.playing_path:
+            return
+        nxt = self._next_episode_path(self.playing_path)
+        if nxt and os.path.isfile(nxt):
+            self._select_path(nxt, auto_play=True)
+
     def stop(self):
         self._live_entry = None
         self.live_jump_btn.hide()
+        self.next_ep_btn.hide()
         self.server.stop_live()
         r = self.current_renderer
         if r:

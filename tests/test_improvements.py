@@ -1078,10 +1078,25 @@ javascript:alert(1)
     assert config.remove_from_collection(cst, "Marvel", r"D:\Movies\IronMan.mkv") is True
     assert "Marvel" not in cst["collections"]
 
-    # Clean ASS/SSA tags (e.g. {\an8}) from SRT before sending to Smart TV
+    # Clean ASS/SSA tags (e.g. {\an8}) + RO diacritics/cp1250/mojibake repair
     raw_srt = b"1\n00:00:01,000 --> 00:00:04,000\n{\\an8}[In Elvish] {\\i1}Namari\xc3\xab{\\i0}\n"
     cleaned_srt = subtitles.clean_srt_for_tv(raw_srt)
     assert b"{\\an8}" not in cleaned_srt and b"{\\i1}" not in cleaned_srt and b"[In Elvish] Namari" in cleaned_srt
+    cp1250_srt = "1\n00:00:01,000 --> 00:00:03,000\nŞi ţara noastră\n".encode("cp1250")
+    fixed_ro = subtitles.clean_srt_for_tv(cp1250_srt).decode("utf-8")
+    assert "Și țara noastră" in fixed_ro
+    moji_srt = "1\n00:00:01,000 --> 00:00:03,000\nÃ®n È™coalÄƒ\n".encode("utf-8")
+    assert "în școală" in subtitles.clean_srt_for_tv(moji_srt).decode("utf-8")
+
+    # Discord & Telegram notification SSRF validation
+    from app import notify
+    for bad_wh in ("http://discord.com/api/webhooks/1/a", "https://127.0.0.1/api/webhooks/1/a", "https://evil.example/api/webhooks/1/a"):
+        try:
+            notify._validate_discord_url(bad_wh)
+            raise AssertionError(f"Expected ValueError for {bad_wh}")
+        except ValueError:
+            pass
+    assert notify._validate_discord_url("https://discord.com/api/webhooks/123/abc").startswith("https://discord.com/")
 
 
 if __name__ == "__main__":

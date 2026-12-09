@@ -43,14 +43,33 @@ def _fmt_ms(total_ms):
 
 
 _ASS_TAG_RE = re.compile(r"\{\\[^}]+\}")
+_RO_CEDILLA_TABLE = str.maketrans({"ş": "ș", "ţ": "ț", "Ş": "Ș", "Ţ": "Ț"})
+_RO_MOJIBAKE = (
+    ("Ã®", "î"), ("ÃŽ", "Î"), ("Ã¢", "â"), ("Ã‚", "Â"),
+    ("Äƒ", "ă"), ("Ä‚", "Ă"), ("È™", "ș"), ("È˜", "Ș"),
+    ("È›", "ț"), ("Èš", "Ț"), ("ÅŸ", "ș"), ("Åž", "Ș"),
+    ("Å£", "ț"), ("Å¢", "Ț"),
+)
 
 
 def clean_srt_for_tv(srt_bytes: bytes) -> bytes:
-    """Strip ASS/SSA override tags (e.g. {\\an8}, {\\pos(...)}) that Smart TVs render literally over DLNA."""
-    if not srt_bytes or b"{\\" not in srt_bytes:
+    """Normalize Romanian encoding/diacritics to clean UTF-8 and strip ASS/SSA override tags ({\\an8}, etc.)."""
+    if not srt_bytes:
         return srt_bytes
-    text = srt_bytes.decode("utf-8", "replace")
-    return _ASS_TAG_RE.sub("", text).encode("utf-8")
+    try:
+        text = srt_bytes.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        try:
+            text = srt_bytes.decode("cp1250")
+        except UnicodeDecodeError:
+            text = srt_bytes.decode("utf-8", "replace")
+    for bad, good in _RO_MOJIBAKE:
+        if bad in text:
+            text = text.replace(bad, good)
+    text = text.translate(_RO_CEDILLA_TABLE)
+    if "{\\" in text:
+        text = _ASS_TAG_RE.sub("", text)
+    return text.encode("utf-8")
 
 
 def shift_srt(srt_bytes: bytes, offset_seconds: float) -> bytes:

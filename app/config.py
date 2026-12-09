@@ -52,6 +52,9 @@ DEFAULTS = {
     "iptv_favorites": [],   # list of favorite channel URLs
     "collections": {},      # collection_name -> list of video file paths
     "dl_speed_limit_mbps": 0.0,  # 0 = unlimited; manual download speed limit in MB/s
+    "discord_webhook_url": "",
+    "telegram_bot_token": "",
+    "telegram_chat_id": "",
     "library_sort": "name",
     "library_view": "grid",
     "unwatched_only": False,

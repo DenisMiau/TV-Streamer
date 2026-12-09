@@ -302,6 +302,7 @@ HTML_PAGE = """<!doctype html>
       <button id="btnStop" onclick="cmd('/api/stop')">Stop</button>
       <button onclick="cmd('/api/skip',{delta:-10})">−10s</button>
       <button onclick="cmd('/api/skip',{delta:30})">+30s</button>
+      <button id="btnNextEp" class="hidden" onclick="cmd('/api/next_episode',{})">⏭</button>
       <button id="btnLiveJump" class="hidden" style="background:#7f1d1d;border-color:#ef4444;color:#fecaca;font-weight:700;" onclick="jumpLive()">🔴 LIVE</button>
       <button id="btnMute" onclick="cmd('/api/mute')">Mute</button>
       <button id="btnScreenOff" onclick="cmd('/api/screen_off')">Screen Off</button>
@@ -2118,7 +2119,17 @@ class WebRemoteServer:
                                 pls.append({"name": item.get("name") or item["source"], "source": item["source"]})
                         self._json(200, {"playlists": pls, "favorites": list(settings.get("iptv_favorites") or [])})
                     elif parsed.path == "/api/iptv/channels":
-                        src = (qs.get("source") or [""])[0]
+                        src = (qs.get("source") or [""])[0].strip()
+                        if src and not src.lower().startswith(("http://", "https://")):
+                            settings = srv._settings_getter()
+                            allowed_local = {
+                                os.path.normcase(str(x.get("source") or ""))
+                                for x in (settings.get("iptv_playlists") or [])
+                                if isinstance(x, dict)
+                            }
+                            if os.path.normcase(src) not in allowed_local:
+                                self._json(403, {"error": "Local playlist path not allowed"})
+                                return
                         channels = iptv.load_playlist(src) if src else []
                         self._json(200, {"channels": channels[:400]})
                     elif parsed.path == "/api/watchlist":
@@ -2483,6 +2494,23 @@ class WebRemoteServer:
                         local_ip = dlna.local_ip_towards(r.ip)
                         live_url, didl = srv.media_server.didl_live(entry, local_ip, offset=entry.live_edge_offset())
                         r.load(live_url, didl)
+                        self._json(200, {"ok": True})
+                    elif self.path == "/api/dl_limit":
+                        mb = max(0.0, float(body.get("mbps", 0.0) or 0.0))
+                        settings = srv._settings_getter()
+                        settings["dl_speed_limit_mbps"] = mb
+                        try:
+                            config.save_settings(settings)
+                        except OSError:
+                            pass
+                        srv.bandwidth.set_download_limit(settings, mb)
+                        self._json(200, {"ok": True, "mbps": mb})
+                    elif self.path == "/api/next_episode":
+                        nxt = srv._next_episode_path(srv.current_path) if srv.current_path else None
+                        if not nxt or not os.path.isfile(nxt):
+                            self._json(404, {"error": "No next episode"})
+                            return
+                        srv._play_path_on_tv(nxt)
                         self._json(200, {"ok": True})
                     elif self.path == "/api/watchlist":
                         item = body.get("item") or {}

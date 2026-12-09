@@ -206,6 +206,20 @@ class SettingsDialog(QDialog):
             max(0, self.auto_del_combo.findData(int(settings.get("auto_delete_watched_days", 0))))
         )
         form.addRow(t("settings_auto_delete"), self.auto_del_combo)
+
+        self.discord_wh_edit = QLineEdit(settings.get("discord_webhook_url", ""))
+        self.discord_wh_edit.setEchoMode(QLineEdit.Password)
+        self.discord_wh_edit.setPlaceholderText(t("ph_discord_wh"))
+        form.addRow(t("settings_discord_wh"), self.discord_wh_edit)
+
+        self.tg_token_edit = QLineEdit(settings.get("telegram_bot_token", ""))
+        self.tg_token_edit.setEchoMode(QLineEdit.Password)
+        self.tg_token_edit.setPlaceholderText(t("ph_tg_token"))
+        form.addRow(t("settings_tg_token"), self.tg_token_edit)
+
+        self.tg_chat_edit = QLineEdit(settings.get("telegram_chat_id", ""))
+        self.tg_chat_edit.setPlaceholderText(t("ph_tg_chat"))
+        form.addRow(t("settings_tg_chat"), self.tg_chat_edit)
         root.addLayout(form)
 
         embed_box = QVBoxLayout()
@@ -411,6 +425,9 @@ class SettingsDialog(QDialog):
             self.bt_dl_dir_edit.setText(str(data.get("bt_download_dir", "")))
             self.bt_ser_dir_edit.setText(str(data.get("bt_series_dir", "")))
             self.auto_del_combo.setCurrentIndex(max(0, self.auto_del_combo.findData(int(data.get("auto_delete_watched_days", 0)))))
+            self.discord_wh_edit.setText(str(data.get("discord_webhook_url", "")))
+            self.tg_token_edit.setText(str(data.get("telegram_bot_token", "")))
+            self.tg_chat_edit.setText(str(data.get("telegram_chat_id", "")))
             self.embed_subs_check.setChecked(bool(data.get("embed_subtitles", False)))
             self.auto_sub_ro_check.setChecked(bool(data.get("auto_sub_ro", True)))
             self.min_tray_check.setChecked(bool(data.get("minimize_to_tray", False)))
@@ -465,6 +482,9 @@ class SettingsDialog(QDialog):
             "bt_download_dir": self.bt_dl_dir_edit.text().strip(),
             "bt_series_dir": self.bt_ser_dir_edit.text().strip(),
             "auto_delete_watched_days": int(self.auto_del_combo.currentData() or 0),
+            "discord_webhook_url": self.discord_wh_edit.text().strip(),
+            "telegram_bot_token": self.tg_token_edit.text().strip(),
+            "telegram_chat_id": self.tg_chat_edit.text().strip(),
             "embed_subtitles": self.embed_subs_check.isChecked(),
             "auto_sub_ro": self.auto_sub_ro_check.isChecked(),
             "start_with_windows": self.start_win_check.isChecked(),
