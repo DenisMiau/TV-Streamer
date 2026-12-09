@@ -19,7 +19,7 @@ from PySide6.QtWidgets import (
     QToolButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
-from .. import autostart, config, dlna, filelist, i18n, iptv, mkv, notify, opensubtitles, power, subtitles, themes, tmdb, torrent_engine, transcoder, updater
+from .. import autostart, config, dlna, filelist, i18n, iptv, mkv, notify, opensubtitles, power, subtitles, themes, tmdb, torrent_engine, transcoder, updater, vlc_sync
 from ..version import APP_VERSION
 from ..bandwidth import BandwidthManager, expected_torrent_file_sizes, open_torrent_file, written_bytes_on_disk
 from ..languages import language_name, matches_language
@@ -240,6 +240,8 @@ class MainWindow(QMainWindow):
         self._live_entry = None
         self._live_play_sec = 0.0
         self._live_last_tick = 0.0
+        self._vlc_sync = vlc_sync.VlcSyncController()
+        self._sync_vlc_next = False
 
         self.watcher = QFileSystemWatcher(self)
         self.rescan_timer = QTimer(self, singleShot=True, interval=1500, timeout=self._populate_library)
@@ -699,6 +701,13 @@ class MainWindow(QMainWindow):
         self.play_pc_btn.setEnabled(False)
         self.play_pc_btn.clicked.connect(self.play_on_pc)
         play_row.addWidget(self.play_pc_btn)
+
+        self.play_tv_pc_btn = QPushButton()
+        self.play_tv_pc_btn.setCursor(Qt.PointingHandCursor)
+        self.play_tv_pc_btn.setMinimumHeight(48)
+        self.play_tv_pc_btn.setEnabled(False)
+        self.play_tv_pc_btn.clicked.connect(self.play_tv_and_pc)
+        play_row.addWidget(self.play_tv_pc_btn)
         d.addLayout(play_row)
 
         prog_row = QHBoxLayout()
@@ -1096,6 +1105,8 @@ class MainWindow(QMainWindow):
         self.play_btn.setText("  " + self.t("play_on_tv"))
         self.play_pc_btn.setText(" " + self.t("play_pc_btn"))
         self.play_pc_btn.setToolTip(self.t("play_pc_tip"))
+        self.play_tv_pc_btn.setText("📺+🖥 " + self.t("play_tv_pc_btn"))
+        self.play_tv_pc_btn.setToolTip(self.t("play_tv_pc_tip"))
         if hasattr(self, "tray_show_act"):
             self.tray_show_act.setText(self.t("tray_show"))
             self.tray_pp_act.setText(self.t("tip_play_pause"))
@@ -3253,8 +3264,40 @@ class MainWindow(QMainWindow):
         self.run(work, done=done, failed=failed, progress=lambda f: None if cancel_ev.is_set() else self.progress.setValue(int(f * 100)))
 
     def _update_play_button(self):
-        self.play_btn.setEnabled(bool(self.selected_path and self.current_renderer))
+        can_tv = bool(self.selected_path and self.current_renderer)
+        self.play_btn.setEnabled(can_tv)
+        self.play_tv_pc_btn.setEnabled(can_tv)
         self.play_pc_btn.setEnabled(bool(self.selected_path))
+
+    def play_tv_and_pc(self):
+        if not self.selected_path or not self.current_renderer:
+            return
+        if not vlc_sync.find_vlc():
+            QMessageBox.information(self, config.APP_NAME, self.t("play_tv_pc_no_vlc"))
+            return
+        self._sync_vlc_next = True
+        self.play_selected()
+
+    def _resolve_pc_subtitle(self, path: str) -> tuple[str, int | None, str]:
+        ext_srt = ""
+        sub_track_idx = None
+        pref = (self.settings.get("preferred_subtitle") or "rum").strip()
+        if path == self.selected_path:
+            sub = self.sub_combo.currentData() or ("none",)
+            if sub[0] == "external" and len(sub) > 1 and os.path.isfile(sub[1]):
+                ext_srt = sub[1]
+            elif sub[0] == "embedded" and len(sub) > 5:
+                sub_track_idx = int(sub[5])
+        if not ext_srt and sub_track_idx is None:
+            exts = config.external_subtitles(path)
+            if pref:
+                for p_srt in exts:
+                    if matches_language(config.guess_srt_language(p_srt), pref):
+                        ext_srt = p_srt
+                        break
+            if not ext_srt and len(exts) == 1:
+                ext_srt = exts[0]
+        return ext_srt, sub_track_idx, pref
 
     def play_on_pc(self, path=None):
         target = path if isinstance(path, str) and path else self.selected_path
@@ -3491,11 +3534,23 @@ class MainWindow(QMainWindow):
                 r.seek(max(0, resume - 5))
             return True
 
+        want_sync_vlc = self._sync_vlc_next
+        self._sync_vlc_next = False
+        if not want_sync_vlc:
+            self._vlc_sync.close()
+
         def done(_):
             self.playing_path = orig_path
             self.next_ep_btn.setVisible(bool(self._next_episode_path(self.playing_path)))
             self._user_stopped = False
             self._last_position = 0
+            if want_sync_vlc:
+                ext_srt, sub_idx, pref = self._resolve_pc_subtitle(orig_path)
+                vlc_start = max(0, resume - 5) if resume else 0
+                self._vlc_sync.launch(
+                    orig_path, start_seconds=vlc_start,
+                    ext_srt=ext_srt, sub_track_idx=sub_idx, pref_lang=pref,
+                )
             self._credits_dwell_sec = 0
             self._credits_advanced_for = None
             recent = [p for p in self.settings.get("recent", []) if os.path.normcase(p) != os.path.normcase(orig_path)]
@@ -3748,8 +3803,12 @@ class MainWindow(QMainWindow):
             return
         if self.last_state == "PLAYING":
             self._command(r.pause, msg=self.t("status_paused"))
+            if self._vlc_sync.is_running():
+                self.run(self._vlc_sync.pause, done=lambda _: None, failed=lambda _: None)
         else:
             self._command(r.play, msg=self.t("status_resumed"))
+            if self._vlc_sync.is_running():
+                self.run(self._vlc_sync.play, done=lambda _: None, failed=lambda _: None)
 
     def play_next_episode(self):
         if not self.playing_path:
@@ -3763,6 +3822,8 @@ class MainWindow(QMainWindow):
         self.live_jump_btn.hide()
         self.next_ep_btn.hide()
         self.server.stop_live()
+        if self._vlc_sync.is_running():
+            self.run(self._vlc_sync.close, done=lambda _: None, failed=lambda _: None)
         r = self.current_renderer
         if r:
             self._user_stopped = True
@@ -3779,6 +3840,8 @@ class MainWindow(QMainWindow):
             self.seek_slider.setValue(target)
             self.pos_label.setText(fmt(target))
             self._command(self.current_renderer.seek, target)
+            if self._vlc_sync.is_running():
+                self.run(self._vlc_sync.seek, target, done=lambda _: None, failed=lambda _: None)
 
     def _seek_released(self):
         self.user_seeking = False
@@ -3787,7 +3850,10 @@ class MainWindow(QMainWindow):
             self._seek_live(self.seek_slider.value())
             return
         if self.current_renderer and self.playing_path:
-            self._command(self.current_renderer.seek, self.seek_slider.value())
+            pos = self.seek_slider.value()
+            self._command(self.current_renderer.seek, pos)
+            if self._vlc_sync.is_running():
+                self.run(self._vlc_sync.seek, pos, done=lambda _: None, failed=lambda _: None)
 
     def _volume_moved(self, value):
         self.vol_label.setText(str(value))
@@ -3872,6 +3938,7 @@ class MainWindow(QMainWindow):
                 tmr.stop()
         for w in self._embedded_pages.values():
             w._closed = True
+        self._vlc_sync.close()
         power.set_keep_awake(False)
         self.bandwidth.set_streaming(False, self.settings, immediate=True)
         torrent_engine.get_engine().stop()

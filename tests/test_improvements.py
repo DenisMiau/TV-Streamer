@@ -1112,6 +1112,15 @@ javascript:alert(1)
     vtt_out = srt_to_vtt(b"1\n00:01:02,345 --> 00:01:05,678\nSalut\n")
     assert vtt_out.startswith(b"WEBVTT\n\n") and b"00:01:02.345 --> 00:01:05.678" in vtt_out
 
+    # VlcSyncController command building for Watch Party (TV + PC Discord)
+    from app import vlc_sync
+    vc = vlc_sync.VlcSyncController()
+    vc.port = 8089
+    vc.password = "secret123"
+    cmd = vc.build_command("vlc.exe", r"D:\Movies\Film.mkv", start_seconds=125, sub_track_idx=2)
+    assert "--extraintf=http" in cmd and "--http-host=127.0.0.1" in cmd and "--http-port=8089" in cmd
+    assert "--start-time=125" in cmd and "--sub-track=2" in cmd and cmd[-1].endswith("Film.mkv")
+
 
 if __name__ == "__main__":
     test_lan_ip()
