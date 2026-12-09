@@ -3,6 +3,7 @@ import logging
 import os
 import re
 import secrets
+import shutil
 import socket
 import subprocess
 import sys
@@ -91,12 +92,18 @@ class LiveEntry:
     def __init__(self, stream_url: str, title: str = "Live TV", fmt: str = "ts"):
         self.url = stream_url
         self.title = title or "Live TV"
-        self.fmt = "mp4" if fmt == "mp4" else "ts"
-        self.mime = "video/mp4" if self.fmt == "mp4" else "video/mp2t"
+        self.fmt = fmt if fmt in ("ts", "mp4", "hls") else "ts"
+        self.mime = (
+            "application/x-mpegURL" if self.fmt == "hls"
+            else ("video/mp4" if self.fmt == "mp4" else "video/mp2t")
+        )
         self.token = secrets.token_hex(12)
         ts_dir = os.path.join(config.CACHE_DIR, "timeshift")
         os.makedirs(ts_dir, exist_ok=True)
         self.file_path = os.path.join(ts_dir, f"{self.token}.{self.fmt}")
+        self.hls_dir = os.path.join(config.CACHE_DIR, "hls", self.token) if self.fmt == "hls" else ""
+        if self.hls_dir:
+            os.makedirs(self.hls_dir, exist_ok=True)
         self._lock = threading.Lock()
         self._stop_ev = threading.Event()
         self._proc = None
@@ -133,7 +140,24 @@ class LiveEntry:
                 "-avoid_negative_ts", "make_zero",
                 "-max_interleave_delta", "0",
             ]
-            if self.fmt == "mp4":
+            if self.fmt == "hls":
+                cmd += [
+                    "-f", "hls",
+                    "-hls_time", "2",
+                    "-hls_list_size", "6",
+                    "-hls_flags", "delete_segments",
+                    "-hls_segment_filename", os.path.join(self.hls_dir, "seg_%05d.ts"),
+                    os.path.join(self.hls_dir, "index.m3u8"),
+                ]
+                self._proc = subprocess.Popen(
+                    cmd,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    creationflags=_NO_WINDOW,
+                )
+                self.started_at = time.monotonic()
+                return
+            elif self.fmt == "mp4":
                 cmd += ["-movflags", "frag_keyframe+empty_moov+default_base_moof", "-f", "mp4", "pipe:1"]
             else:
                 cmd += ["-mpegts_flags", "+resend_headers", "-f", "mpegts", "pipe:1"]
@@ -216,6 +240,8 @@ class LiveEntry:
                 os.remove(self.file_path)
         except OSError:
             pass
+        if self.hls_dir and os.path.isdir(self.hls_dir):
+            shutil.rmtree(self.hls_dir, ignore_errors=True)
 
 
 class MediaServer:
@@ -268,8 +294,11 @@ class MediaServer:
         return entry
 
     def didl_live(self, entry: LiveEntry, local_ip: str, offset: int | None = None):
-        suffix = f"?offset={max(0, int(offset))}" if offset is not None else ""
-        media_url = f"http://{local_ip}:{self.port}/live/{entry.token}.{entry.fmt}{suffix}"
+        if entry.fmt == "hls":
+            media_url = f"http://{local_ip}:{self.port}/hls/{entry.token}/index.m3u8"
+        else:
+            suffix = f"?offset={max(0, int(offset))}" if offset is not None else ""
+            media_url = f"http://{local_ip}:{self.port}/live/{entry.token}.{entry.fmt}{suffix}"
         protocol_info = f"http-get:*:{entry.mime}:{DLNA_LIVE_FLAGS}"
         return media_url, (
             '<DIDL-Lite xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/" '
@@ -332,6 +361,15 @@ class MediaServer:
                     self.send_error(403, "Local network access only")
                     return
                 parsed = urllib.parse.urlparse(self.path)
+                m_hls = re.match(r"^/hls/([0-9a-f]+)/([A-Za-z0-9_.-]+)$", parsed.path)
+                if m_hls:
+                    with server_self._lock:
+                        live_entry = server_self.live_entries.get(m_hls.group(1))
+                    if live_entry is None or live_entry.fmt != "hls":
+                        self.send_error(404)
+                        return
+                    self._send_hls_file(live_entry, m_hls.group(2), body)
+                    return
                 m_live = re.match(r"^/live/([0-9a-f]+)\.(ts|mp4)$", parsed.path)
                 if m_live:
                     with server_self._lock:
@@ -431,6 +469,45 @@ class MediaServer:
                             remaining -= len(chunk)
                 except (ConnectionResetError, BrokenPipeError, ConnectionAbortedError):
                     pass
+
+            def _send_hls_file(self, live_entry: LiveEntry, filename: str, body: bool):
+                ffmpeg = transcoder.ffmpeg_path()
+                if not ffmpeg:
+                    self.send_error(503, "FFmpeg not available")
+                    return
+                if "/" in filename or "\\" in filename or ".." in filename:
+                    self.send_error(403)
+                    return
+                live_entry.ensure_started(ffmpeg)
+                fpath = os.path.join(live_entry.hls_dir, filename)
+                if filename == "index.m3u8":
+                    deadline = time.monotonic() + 8.0
+                    while not live_entry._stop_ev.is_set() and time.monotonic() < deadline:
+                        if os.path.isfile(fpath) and os.path.getsize(fpath) > 20:
+                            break
+                        time.sleep(0.1)
+                if not os.path.isfile(fpath):
+                    self.send_error(404)
+                    return
+                try:
+                    with open(fpath, "rb") as f:
+                        data = f.read()
+                except OSError:
+                    self.send_error(404)
+                    return
+                ctype = "application/vnd.apple.mpegurl" if filename.endswith(".m3u8") else "video/mp2t"
+                self.send_response(200)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.send_header("Cache-Control", "no-cache")
+                self.send_header("Content-Length", str(len(data)))
+                self.send_header("Connection", "close")
+                self.end_headers()
+                if body:
+                    try:
+                        self.wfile.write(data)
+                    except (ConnectionResetError, BrokenPipeError, ConnectionAbortedError, OSError):
+                        pass
 
             def _send_live(self, live_entry: LiveEntry, body: bool, start_offset: int = 0):
                 ffmpeg = transcoder.ffmpeg_path()

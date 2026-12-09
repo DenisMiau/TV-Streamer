@@ -256,7 +256,7 @@ def _cleanup_old(directory, keep_name):
         pass
 
 
-def convert_audio_to_ac3(path, info=None, audio_idx=None, progress=None, cancel_event=None, srt_bytes=None, sub_lang="rum"):
+def convert_audio_to_ac3(path, info=None, audio_idx=None, progress=None, cancel_event=None, srt_bytes=None, sub_lang="rum", for_chromecast=False):
     """Remux video untouched + convert (or copy) selected audio track in a cached MKV.
 
     When srt_bytes is provided, all original embedded subtitles are stripped and only
@@ -278,13 +278,14 @@ def convert_audio_to_ac3(path, info=None, audio_idx=None, progress=None, cancel_
     supported = chosen.get("supported", True if not audios else False)
     channels = min(int(chosen.get("channels") or 2), 6)  # AC3 supports up to 5.1 (6ch)
     bitrate = "640k" if channels >= 6 else "384k"
-    mode = "copy" if supported else "ac3"
-    has_sub = bool(srt_bytes and srt_bytes.strip())
+    mode = "cc_aac" if for_chromecast else ("copy" if supported else "ac3")
+    has_sub = (not for_chromecast) and bool(srt_bytes and srt_bytes.strip())
     sub_tag = f"|s{hashlib.sha1(srt_bytes).hexdigest()[:12]}" if has_sub else ""
 
     st = os.stat(path)
     key = hashlib.sha1(f"{path}|{st.st_size}|{int(st.st_mtime)}|a{sel_idx}|{mode}{sub_tag}".encode("utf-8")).hexdigest()
-    filename = f"{key}.mkv"
+    ext = "mp4" if for_chromecast else "mkv"
+    filename = f"{key}.{ext}"
     out_dir = _transcode_dir(path, st.st_size + 2 * 1024**3)
     out_path = os.path.join(out_dir, filename)
 
@@ -295,14 +296,17 @@ def convert_audio_to_ac3(path, info=None, audio_idx=None, progress=None, cancel_
         return out_path
 
     _cleanup_old(out_dir, filename)
-    tmp_path = f"{out_path}.{os.getpid()}.{threading.get_ident()}.tmp.mkv"
+    tmp_path = f"{out_path}.{os.getpid()}.{threading.get_ident()}.tmp.{ext}"
     tmp_srt = None
     if has_sub:
         tmp_srt = f"{out_path}.{os.getpid()}.{threading.get_ident()}.tmp.srt"
         with open(tmp_srt, "wb") as sf:
             sf.write(srt_bytes)
 
-    audio_args = ["-c:a", "copy"] if supported else ["-c:a", "ac3", "-b:a", bitrate, "-ac", str(channels)]
+    if for_chromecast:
+        audio_args = ["-c:a", "aac", "-b:a", "192k", "-ac", "2", "-movflags", "+faststart"]
+    else:
+        audio_args = ["-c:a", "copy"] if supported else ["-c:a", "ac3", "-b:a", bitrate, "-ac", str(channels)]
     iso3 = re.sub(r"[^a-z]", "", (sub_lang or "rum").lower())[:3] or "rum"
     cmd = [ff, "-y", "-v", "error", "-i", path]
     if tmp_srt:

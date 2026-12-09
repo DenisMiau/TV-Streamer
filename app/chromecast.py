@@ -21,7 +21,9 @@ def _parse_didl_meta(url: str, didl: str) -> tuple[str, str, str | None]:
 
     mime = "video/mp4"
     m_m = _MIME_RE.search(didl or "")
-    if m_m:
+    if url.lower().endswith(".m3u8") or "/hls/" in url.lower():
+        mime = "application/x-mpegURL"
+    elif m_m:
         mime = m_m.group(1).strip() or mime
     elif url.lower().endswith(".ts") or "/live/" in url.lower():
         mime = "video/mp2t"
@@ -71,7 +73,7 @@ class ChromecastRenderer:
         cast = self._ensure_cast()
         mc = cast.media_controller
         title, mime, vtt_url = _parse_didl_meta(url, didl)
-        stream_type = "LIVE" if ("/live/" in url.lower() or mime == "video/mp2t") else "BUFFERED"
+        stream_type = "LIVE" if ("/live/" in url.lower() or "/hls/" in url.lower() or url.lower().endswith(".m3u8") or mime in ("video/mp2t", "application/x-mpegURL")) else "BUFFERED"
         kwargs = {
             "title": title,
             "stream_type": stream_type,

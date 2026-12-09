@@ -1189,7 +1189,7 @@ class MainWindow(QMainWindow):
         r = self.current_renderer
         if not r:
             return
-        live_fmt = "mp4" if getattr(r, "is_chromecast", False) else "ts"
+        live_fmt = "hls" if getattr(r, "is_chromecast", False) else "ts"
         entry = self.server.publish_live(stream_url, title, fmt=live_fmt)
         local_ip = dlna.local_ip_towards(r.ip)
         url, didl = self.server.didl_live(entry, local_ip)
@@ -3407,7 +3407,16 @@ class MainWindow(QMainWindow):
         elif probe_info and probe_info.get("needs_audio_transcode"):
             needs_convert = True
 
-        embed_sub = bool(self.settings.get("embed_subtitles", False)) and bool(srt_bytes and srt_bytes.strip())
+        is_cc = bool(getattr(self.current_renderer, "is_chromecast", False))
+        cc_needs_mp4 = False
+        if is_cc:
+            ext_low = os.path.splitext(path)[1].lower()
+            cur_acodec = ((selected_audio or (probe_info or {}).get("primary_audio") or {}).get("codec") or "").lower()
+            if ext_low != ".mp4" or (cur_acodec and cur_acodec not in ("aac", "mp3")):
+                cc_needs_mp4 = True
+                needs_convert = True
+
+        embed_sub = (not is_cc) and bool(self.settings.get("embed_subtitles", False)) and bool(srt_bytes and srt_bytes.strip())
         if (needs_convert or needs_remux or embed_sub) and transcoder.is_available():
             self._cancel_event = threading.Event()
             cancel_ev = self._cancel_event
@@ -3431,6 +3440,7 @@ class MainWindow(QMainWindow):
                 return transcoder.convert_audio_to_ac3(
                     path, probe_info, audio_idx=audio_idx, progress=progress,
                     cancel_event=cancel_ev, srt_bytes=mux_srt, sub_lang=sub_lang,
+                    for_chromecast=cc_needs_mp4,
                 )
 
             def done(converted_path):
