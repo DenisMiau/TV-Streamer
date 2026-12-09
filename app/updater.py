@@ -26,8 +26,8 @@ _TRUSTED_HOSTS = (
     "github-releases.githubusercontent.com",
 )
 _REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
-_MAX_INSTALLER_BYTES = 300 * 1024 * 1024  # 300 MB safety cap
-_MAX_PATCH_BYTES = 35 * 1024 * 1024       # 35 MB safety cap for fast patch zip
+_MAX_INSTALLER_BYTES = 500 * 1024 * 1024  # 500 MB safety cap
+_MAX_PATCH_BYTES = 50 * 1024 * 1024        # 50 MB safety cap for fast patch zip
 
 
 def parse_version(v: str) -> tuple[int, ...]:
@@ -54,6 +54,33 @@ def _is_trusted_github_url(url: str) -> bool:
     return any(host == h or host.endswith("." + h) for h in _TRUSTED_HOSTS)
 
 
+def _fallback_latest_from_redirect(repo: str, timeout: float = 6.0) -> dict | None:
+    """Zero-rate-limit fallback: follow github.com/<repo>/releases/latest redirect to discover the latest tag."""
+    url = f"https://github.com/{repo}/releases/latest"
+    req = urllib.request.Request(url, method="HEAD", headers={"User-Agent": f"TV-Streamer/{APP_VERSION}"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            final_url = resp.geturl() or ""
+    except Exception:  # noqa: BLE001
+        return None
+    m = re.search(r"/releases/tag/([^/?#]+)", final_url)
+    if not m:
+        return None
+    tag = urllib.parse.unquote(m.group(1)).strip()
+    if not tag:
+        return None
+    base_dl = f"https://github.com/{repo}/releases/download/{tag}"
+    return {
+        "tag_name": tag,
+        "body": "",
+        "html_url": f"https://github.com/{repo}/releases/tag/{tag}",
+        "assets": [
+            {"name": "TV_Streamer_Patch.zip", "browser_download_url": f"{base_dl}/TV_Streamer_Patch.zip", "size": 0},
+            {"name": "TV.Streamer.Setup.exe", "browser_download_url": f"{base_dl}/TV.Streamer.Setup.exe", "size": 0},
+        ],
+    }
+
+
 def _request_latest_json(repo: str, timeout: float = 6.0) -> dict | None:
     if not _REPO_RE.match(str(repo or "")):
         raise ValueError(f"Invalid GitHub repository slug: {repo!r}")
@@ -71,11 +98,11 @@ def _request_latest_json(repo: str, timeout: float = 6.0) -> dict | None:
     except urllib.error.HTTPError as e:
         if e.code == 404:
             return None  # No releases published yet
-        log.debug("Update check HTTP %s: %s", e.code, e)
-        return None
+        log.debug("Update check HTTP %s: %s (trying redirect fallback)", e.code, e)
+        return _fallback_latest_from_redirect(repo, timeout=timeout)
     except Exception as e:  # noqa: BLE001
-        log.debug("Update check failed: %s", e)
-        return None
+        log.debug("Update check failed: %s (trying redirect fallback)", e)
+        return _fallback_latest_from_redirect(repo, timeout=timeout)
 
 
 def check_latest_release(repo: str = GITHUB_REPO, current_version: str = APP_VERSION, timeout: float = 6.0) -> dict | None:
