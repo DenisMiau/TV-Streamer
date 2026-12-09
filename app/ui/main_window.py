@@ -242,6 +242,7 @@ class MainWindow(QMainWindow):
         self._live_last_tick = 0.0
         self._vlc_sync = vlc_sync.VlcSyncController()
         self._sync_vlc_next = False
+        self._last_vlc_drift_check = 0.0
 
         self.watcher = QFileSystemWatcher(self)
         self.rescan_timer = QTimer(self, singleShot=True, interval=1500, timeout=self._populate_library)
@@ -3658,6 +3659,11 @@ class MainWindow(QMainWindow):
         if not self.user_seeking:
             self.seek_slider.setValue(pos)
             self.pos_label.setText(fmt(pos))
+        if state == "PLAYING" and pos > 0 and self._vlc_sync.is_running() and not self.user_seeking:
+            now_m = time.monotonic()
+            if now_m - self._last_vlc_drift_check >= 4.0:
+                self._last_vlc_drift_check = now_m
+                self.run(self._vlc_sync.sync_if_drifted, int(pos), 2, done=lambda _: None, failed=lambda _: None)
         self.pp_btn.setIcon(icons.icon("pause" if state in ("PLAYING", "TRANSITIONING") else "play", c["text"], 16))
         name = pretty_name(self.playing_path) if self.playing_path else ""
         if state == "PAUSED_PLAYBACK":

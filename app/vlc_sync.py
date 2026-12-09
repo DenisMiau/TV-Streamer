@@ -158,20 +158,44 @@ class VlcSyncController:
         self.proc = subprocess.Popen(cmd, close_fds=True)
         return True
 
-    def _send(self, command: str, val: str | None = None):
+    def _send(self, command: str | None = None, val: str | None = None) -> str:
         if not self.is_running() or not self.port:
-            return
-        qs = {"command": command}
+            return ""
+        qs = {}
+        if command:
+            qs["command"] = command
         if val is not None:
             qs["val"] = str(val)
-        url = f"http://127.0.0.1:{self.port}/requests/status.xml?{urllib.parse.urlencode(qs)}"
+        query = f"?{urllib.parse.urlencode(qs)}" if qs else ""
+        url = f"http://127.0.0.1:{self.port}/requests/status.xml{query}"
         token = base64.b64encode(f":{self.password}".encode("utf-8")).decode("ascii")
         req = urllib.request.Request(url, headers={"Authorization": f"Basic {token}"})
         try:
             with urllib.request.urlopen(req, timeout=1.5) as r:
-                r.read(256)
+                return r.read(4096).decode("utf-8", "replace")
         except Exception as e:  # noqa: BLE001
             log.debug("VLC sync command %s failed: %s", command, e)
+            return ""
+
+    def get_time(self) -> int | None:
+        xml_txt = self._send()
+        if not xml_txt:
+            return None
+        import re
+        m = re.search(r"<time>(-?\d+)</time>", xml_txt)
+        return int(m.group(1)) if m else None
+
+    def sync_if_drifted(self, tv_seconds: int, max_drift: int = 2) -> bool:
+        """If VLC playback time differs from TV by >= max_drift seconds, seek VLC to tv_seconds."""
+        if not self.is_running() or tv_seconds < 1:
+            return False
+        vlc_t = self.get_time()
+        if vlc_t is None:
+            return False
+        if abs(vlc_t - int(tv_seconds)) >= max_drift:
+            self.seek(int(tv_seconds))
+            return True
+        return False
 
     def pause(self):
         self._send("pl_forcepause")
