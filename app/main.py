@@ -6,6 +6,16 @@ import os
 import sys
 import threading
 
+# Ensure HTTPS/TLS works reliably on older Windows 10 machines (prevents SSL: CERTIFICATE_VERIFY_FAILED)
+if not os.path.isfile(os.environ.get("SSL_CERT_FILE") or ""):
+    try:
+        import certifi
+        _ca = certifi.where()
+        if _ca and os.path.isfile(_ca):
+            os.environ["SSL_CERT_FILE"] = _ca
+    except Exception:  # noqa: BLE001
+        pass
+
 from PySide6.QtWidgets import QApplication
 
 from . import config, themes

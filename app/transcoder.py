@@ -278,7 +278,9 @@ def convert_audio_to_ac3(path, info=None, audio_idx=None, progress=None, cancel_
     supported = chosen.get("supported", True if not audios else False)
     channels = min(int(chosen.get("channels") or 2), 6)  # AC3 supports up to 5.1 (6ch)
     bitrate = "640k" if channels >= 6 else "384k"
-    mode = "cc_aac" if for_chromecast else ("copy" if supported else "ac3")
+    vcodec = (((info.get("videos") or [{}])[0]).get("codec") or "").lower()
+    is_hevc = vcodec in ("hevc", "h265")
+    mode = ("cc_aac_hvc1" if is_hevc else "cc_aac") if for_chromecast else ("copy" if supported else "ac3")
     has_sub = (not for_chromecast) and bool(srt_bytes and srt_bytes.strip())
     sub_tag = f"|s{hashlib.sha1(srt_bytes).hexdigest()[:12]}" if has_sub else ""
 
@@ -305,6 +307,8 @@ def convert_audio_to_ac3(path, info=None, audio_idx=None, progress=None, cancel_
 
     if for_chromecast:
         audio_args = ["-c:a", "aac", "-b:a", "192k", "-ac", "2", "-movflags", "+faststart"]
+        if is_hevc:
+            audio_args = ["-tag:v", "hvc1"] + audio_args
     else:
         audio_args = ["-c:a", "copy"] if supported else ["-c:a", "ac3", "-b:a", bitrate, "-ac", str(channels)]
     iso3 = re.sub(r"[^a-z]", "", (sub_lang or "rum").lower())[:3] or "rum"

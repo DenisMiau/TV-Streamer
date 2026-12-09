@@ -106,6 +106,7 @@ def build(with_keys=False):
         "--icon", ICO,
         "--add-binary", f"{ff};ffmpeg",
         "--add-binary", f"{fp};ffmpeg",
+        "--collect-data", "certifi",
         *extra_data,
         # Exclude unused heavy Qt modules to keep the bundle small & fast
         "--exclude-module", "PySide6.QtWebEngineCore",
