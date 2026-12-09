@@ -871,6 +871,8 @@ class MainWindow(QMainWindow):
         self.fwd_btn = tool(lambda: self.skip(30), "+30s")
         self.next_ep_btn = tool(self.play_next_episode, "⏭")
         self.next_ep_btn.hide()
+        self.sync_pc_btn = tool(self.sync_vlc_to_tv, "🔄 Sync PC")
+        self.sync_pc_btn.hide()
         self.live_jump_btn = QPushButton("🔴 LIVE")
         self.live_jump_btn.setCursor(Qt.PointingHandCursor)
         self.live_jump_btn.setFixedHeight(32)
@@ -1118,6 +1120,8 @@ class MainWindow(QMainWindow):
         self.fwd_btn.setToolTip(self.t("tip_fwd_30"))
         self.next_ep_btn.setText(self.t("next_ep_btn"))
         self.next_ep_btn.setToolTip(self.t("next_ep_tip"))
+        self.sync_pc_btn.setText(self.t("sync_pc_btn"))
+        self.sync_pc_btn.setToolTip(self.t("sync_pc_tip"))
         self.live_jump_btn.setText(self.t("iptv_back_to_live"))
         self.live_jump_btn.setToolTip(self.t("iptv_live_tip"))
         self.mute_btn.setToolTip(self.t("tip_mute"))
@@ -3546,11 +3550,15 @@ class MainWindow(QMainWindow):
             self._last_position = 0
             if want_sync_vlc:
                 ext_srt, sub_idx, pref = self._resolve_pc_subtitle(orig_path)
-                vlc_start = max(0, resume - 5) if resume else 0
-                self._vlc_sync.launch(
+                vlc_start = (max(0, resume - 5) if resume else 0) + 2
+                if self._vlc_sync.launch(
                     orig_path, start_seconds=vlc_start,
                     ext_srt=ext_srt, sub_track_idx=sub_idx, pref_lang=pref,
-                )
+                ):
+                    self.sync_pc_btn.show()
+                    QTimer.singleShot(3500, self.sync_vlc_to_tv)
+            else:
+                self.sync_pc_btn.hide()
             self._credits_dwell_sec = 0
             self._credits_advanced_for = None
             recent = [p for p in self.settings.get("recent", []) if os.path.normcase(p) != os.path.normcase(orig_path)]
@@ -3817,10 +3825,19 @@ class MainWindow(QMainWindow):
         if nxt and os.path.isfile(nxt):
             self._select_path(nxt, auto_play=True)
 
+    def sync_vlc_to_tv(self):
+        if not self._vlc_sync.is_running():
+            self.sync_pc_btn.hide()
+            return
+        pos = max(0, int(self._last_position or self.seek_slider.value() or 0))
+        if pos > 0:
+            self.run(self._vlc_sync.seek, pos, done=lambda _: None, failed=lambda _: None)
+
     def stop(self):
         self._live_entry = None
         self.live_jump_btn.hide()
         self.next_ep_btn.hide()
+        self.sync_pc_btn.hide()
         self.server.stop_live()
         if self._vlc_sync.is_running():
             self.run(self._vlc_sync.close, done=lambda _: None, failed=lambda _: None)
