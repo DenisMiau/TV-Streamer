@@ -3545,7 +3545,14 @@ class MainWindow(QMainWindow):
                             break
                     except Exception:  # noqa: BLE001
                         pass
-                r.seek(max(0, resume - 5))
+                for attempt in range(4):
+                    try:
+                        time.sleep(0.6 if attempt == 0 else 0.9)
+                        r.seek(max(0, resume - 5))
+                        break
+                    except Exception as e:  # noqa: BLE001
+                        if attempt == 3:
+                            log.warning("Initial resume seek failed: %s", e)
             return True
 
         want_sync_vlc = self._sync_vlc_next
