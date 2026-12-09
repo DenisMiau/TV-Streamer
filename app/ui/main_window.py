@@ -1219,6 +1219,10 @@ class MainWindow(QMainWindow):
             return
         live_fmt = "hls" if getattr(r, "is_chromecast", False) else "ts"
         entry = self.server.publish_live(stream_url, title, fmt=live_fmt)
+        if live_fmt == "hls":
+            ff = transcoder.ffmpeg_path()
+            if ff:
+                entry.ensure_started(ff)
         local_ip = dlna.local_ip_towards(r.ip)
         url, didl = self.server.didl_live(entry, local_ip)
         self.playing_path = None
@@ -3667,10 +3671,14 @@ class MainWindow(QMainWindow):
             self.seek_slider.setValue(pos)
             self.pos_label.setText(fmt(pos))
         if state == "PLAYING" and pos > 0 and self._vlc_sync.is_running() and not self.user_seeking:
+            if self.last_state == "PAUSED_PLAYBACK":
+                self.run(self._vlc_sync.play, done=lambda _: None, failed=lambda _: None)
             now_m = time.monotonic()
             if now_m - self._last_vlc_drift_check >= 4.0:
                 self._last_vlc_drift_check = now_m
                 self.run(self._vlc_sync.sync_if_drifted, int(pos), 2, done=lambda _: None, failed=lambda _: None)
+        elif state == "PAUSED_PLAYBACK" and self.last_state == "PLAYING" and self._vlc_sync.is_running():
+            self.run(self._vlc_sync.pause, done=lambda _: None, failed=lambda _: None)
         self.pp_btn.setIcon(icons.icon("pause" if state in ("PLAYING", "TRANSITIONING") else "play", c["text"], 16))
         name = pretty_name(self.playing_path) if self.playing_path else ""
         if state == "PAUSED_PLAYBACK":
@@ -3979,6 +3987,7 @@ class MainWindow(QMainWindow):
         for w in self._embedded_pages.values():
             w._closed = True
         self._vlc_sync.close()
+        self.server.stop_live()
         power.set_keep_awake(False)
         self.bandwidth.set_streaming(False, self.settings, immediate=True)
         torrent_engine.get_engine().stop()

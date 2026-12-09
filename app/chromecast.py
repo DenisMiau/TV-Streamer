@@ -57,7 +57,14 @@ class ChromecastRenderer:
     def _ensure_cast(self):
         with self._lock:
             if self._cast is not None:
-                return self._cast
+                sc = getattr(self._cast, "socket_client", None)
+                if sc is None or getattr(sc, "is_connected", True):
+                    return self._cast
+                try:
+                    self._cast.disconnect(timeout=1.0)
+                except Exception:  # noqa: BLE001
+                    pass
+                self._cast = None
             import pychromecast
             cast = pychromecast.get_chromecast_from_host(
                 (self.ip, self.port, self.uuid, self.model_name, self.name),

@@ -250,6 +250,11 @@ class MediaServer:
         self.live_entries = {}
         self._live_procs = set()
         self._lock = threading.Lock()
+        # Clean up orphaned timeshift / HLS cache files from any previous abrupt exit
+        for sub in ("timeshift", "hls"):
+            d = os.path.join(config.CACHE_DIR, sub)
+            if os.path.isdir(d):
+                shutil.rmtree(d, ignore_errors=True)
         handler = self._make_handler()
         for p in (port, port + 1, port + 2, 0):
             try:
