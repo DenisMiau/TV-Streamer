@@ -365,18 +365,19 @@ def test_builtin_torrent_engine():
 
     # Verify smart end-credits watched threshold (chapter vs subtitle vs percentage)
     assert transcoder.watched_threshold(7200, credits_start=6540) == 6540  # exact Credits chapter
-    assert transcoder.watched_threshold(7200, credits_start=1200) == 6840  # ignore early chapter (<85%)
-    assert transcoder.watched_threshold(6000) == 5700                      # 100-min movie -> 95% (5m left)
+    assert transcoder.watched_threshold(7200, credits_start=1200) == 6840  # ignore early chapter (<78%)
+    assert transcoder.watched_threshold(6000) == 5640                      # 100-min movie -> capped at 6m left
     assert transcoder.watched_threshold(9000) == 8640                      # 150-min movie -> capped at 6m left
-    assert transcoder.watched_threshold(2700) == 2565                      # 45-min episode -> 95% (~2.2m left)
+    assert transcoder.watched_threshold(2700) == 2511                      # 45-min episode -> 93% (~3m left)
+    assert transcoder.watched_threshold(3840, credits_start=3225) == 3225  # 64-min ep with 10m multilingual credits (84%)
 
     srt_credits = (
         "1\n00:01:00,000 --> 00:01:03,000\nHello there.\n\n"
         "2\n01:32:10,000 --> 01:32:15,000\nSee you tomorrow!\n\n"
         "3\n01:39:00,000 --> 01:39:05,000\nTraducere și adaptare: subs.ro\n"
     ).encode("utf-8")
-    # Last real dialogue ends at 1:32:15 (5535s, >=88% of 6000s) -> +10s = 5545s (ignores translator credit at 1:39:00!)
-    assert subtitles.last_dialogue_end_sec(srt_credits, duration=6000) == 5545
+    # Last real dialogue ends at 1:32:15 (5535s, >=78% of 6000s) -> +5s = 5540s (ignores translator credit at 1:39:00!)
+    assert subtitles.last_dialogue_end_sec(srt_credits, duration=6000) == 5540
 
 
 def test_trailer_and_theme_tokens():

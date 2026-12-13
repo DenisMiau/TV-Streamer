@@ -142,11 +142,11 @@ def watched_threshold(duration: float, credits_start: float | None = None) -> in
         return 0
     if credits_start is not None:
         cs = int(credits_start)
-        if int(dur * 0.85) <= cs < dur:
+        if int(dur * 0.78) <= cs < dur:
             return cs
     if dur >= 300:
-        return max(int(dur * 0.95), dur - 360)
-    return int(dur * 0.92)
+        return max(int(dur * 0.93), dur - 360)
+    return int(dur * 0.90)
 
 
 def probe(path):

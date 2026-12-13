@@ -92,6 +92,8 @@ def shift_srt(srt_bytes: bytes, offset_seconds: float) -> bytes:
 
 _CREDIT_SUB_RE = re.compile(
     r"(subtitr|traduc|adaptar|sync|resync|opensubtitles|addic7ed|subs\.ro|regie|"
+    r"translated\s+by|subtitled\s+by|captioned\s+by|dubbing|captioning|"
+    r"\[(?:music|muzic|song|c[aâ]ntec|end|sf[aâ]r[sș]it|credits|outro)[^\]]*\]|"
     r"www\.|https?://|\.com\b|\.ro\b|@|^[\s♪♫#*~-]+$)",
     re.IGNORECASE,
 )
@@ -106,7 +108,8 @@ def last_dialogue_end_sec(srt_bytes: bytes, duration: float = 0) -> int | None:
     for header, body in reversed(blocks):
         if not body:
             continue
-        clean = re.sub(r"<[^>]+>", "", body).strip()
+        clean = re.sub(r"<[^>]+>", "", body)
+        clean = _ASS_TAG_RE.sub("", clean).strip()
         if not clean or _CREDIT_SUB_RE.search(clean):
             continue
         ts_line = header[-1] if header else ""
@@ -115,10 +118,10 @@ def last_dialogue_end_sec(srt_bytes: bytes, duration: float = 0) -> int | None:
             continue
         end_sec = _to_ms(*m.groups()[4:]) // 1000
         if duration > 0:
-            if duration * 0.88 <= end_sec <= duration:
-                return min(int(duration) - 5, end_sec + 10)
+            if duration * 0.78 <= end_sec <= duration:
+                return min(int(duration) - 5, end_sec + 5)
             return None
-        return end_sec + 10
+        return end_sec + 5
     return None
 
 

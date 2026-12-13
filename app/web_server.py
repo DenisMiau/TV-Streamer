@@ -19,7 +19,7 @@ from http.server import BaseHTTPRequestHandler
 from . import config, dlna, filelist, iptv, mkv, opensubtitles, power, subtitles, sysinfo, themes, tmdb, transcoder
 from .bandwidth import BandwidthManager, scrub_secrets
 from .languages import language_name, matches_language
-from .media_server import MediaServer, _ExclusiveHTTPServer
+from .media_server import VIDEO_EXTENSIONS, MediaServer, _ExclusiveHTTPServer
 
 log = logging.getLogger(__name__)
 is_lan_ip = dlna.is_lan_ip
@@ -176,6 +176,7 @@ HTML_PAGE = """<!doctype html>
     background: var(--btn); color: var(--btn-text); border: 1px solid var(--btn-border);
     border-radius: 9px; padding: 8px 13px; font-size: 0.88rem; font-weight: 500;
     cursor: pointer; transition: background 0.12s, border-color 0.12s;
+    touch-action: manipulation; -webkit-tap-highlight-color: transparent;
   }
   button:hover { background: var(--btn-hover); border-color: var(--card-hover-border); }
   button.primary {
@@ -314,7 +315,7 @@ HTML_PAGE = """<!doctype html>
     </div>
     <div class="row" style="margin-top:8px;">
       <span class="muted" id="lblVol">Vol</span>
-      <input type="range" id="vol" min="0" max="100" value="20" style="flex:1" onchange="cmd('/api/volume',{vol:+this.value})">
+      <input type="range" id="vol" min="0" max="100" value="20" style="flex:1" oninput="$('volVal').textContent=this.value" onchange="cmd('/api/volume',{vol:+this.value})">
       <span class="muted" id="volVal">–</span>
     </div>
     <div style="margin-top:8px;">
@@ -1118,7 +1119,14 @@ async function setSleep(){
   poll();
 }
 async function cmd(url, body){
-  try { await api(url, body || {}); poll(); } catch(e){ $('status').textContent = T('error') + e.message; }
+  // Optimistic instant UI feedback on skip/seek so phone feels snappy
+  if(url === '/api/skip' && body && typeof body.delta === 'number'){
+    const s = $('seek');
+    const nxt = Math.max(0, Math.min((+s.value || 0) + body.delta, +s.max || 999999));
+    s.value = nxt;
+    $('pos').textContent = fmt(nxt);
+  }
+  try { await api(url, body || {}); setTimeout(poll, 180); } catch(e){ $('status').textContent = T('error') + e.message; }
 }
 function fmtEta(s){
   if(!s || s < 0 || s > 604800) return '';
@@ -1551,10 +1559,14 @@ function renderStatus(s){
     $('sleepLeft').classList.add('hidden');
   }
 }
+let pollBusy = false;
 async function poll(){
+  if(pollBusy || document.hidden) return;
+  pollBusy = true;
   try {
     lastStatus = await api('/api/status');
     renderStatus(lastStatus);
+    if($('btnNextEp')) $('btnNextEp').classList.toggle('hidden', !lastStatus.has_next_ep);
     if(lastStatus.cfg_sig && lastCfgSig && lastStatus.cfg_sig !== lastCfgSig){
       lastCfgSig = lastStatus.cfg_sig;
       initLang(true);
@@ -1562,6 +1574,7 @@ async function poll(){
       lastCfgSig = lastStatus.cfg_sig;
     }
   } catch(e){}
+  finally { pollBusy = false; }
 }
 function renderSys(d){
   const parts = [];
@@ -2410,12 +2423,30 @@ class WebRemoteServer:
                                         nxt = srv.queue.pop(0) if srv.queue else None
                                     if nxt:
                                         threading.Thread(target=srv._play_file, args=(nxt,), daemon=True).start()
-                        try:
-                            vol = r.get_volume()
-                        except Exception:  # noqa: BLE001
-                            vol = None
+                        now_ts = time.time()
+                        if now_ts - getattr(srv, "_vol_cache_ts", 0.0) >= 6.0 or getattr(srv, "_vol_cache", None) is None:
+                            try:
+                                srv._vol_cache = r.get_volume()
+                                srv._vol_cache_ts = now_ts
+                            except Exception:  # noqa: BLE001
+                                srv._vol_cache = None
+                        vol = srv._vol_cache
+                        has_next_ep = False
+                        if srv.playing_path and os.path.isfile(srv.playing_path):
+                            folder = os.path.dirname(srv.playing_path)
+                            try:
+                                sibs = sorted(
+                                    (os.path.join(folder, n) for n in os.listdir(folder)
+                                     if n.lower().endswith(VIDEO_EXTENSIONS) and "sample" not in n.lower()),
+                                    key=lambda x: x.lower(),
+                                )
+                                nc = os.path.normcase(srv.playing_path)
+                                has_next_ep = any(os.path.normcase(sp) == nc and si + 1 < len(sibs) for si, sp in enumerate(sibs))
+                            except OSError:
+                                pass
                         self._json(200, {
                             **st, "title": srv.playing_title, "volume": vol,
+                            "has_next_ep": has_next_ep,
                             "sleep_mode": srv.sleep_mode, "sleep_remaining": rem,
                             "cfg_sig": cfg_sig,
                         })
@@ -2507,11 +2538,21 @@ class WebRemoteServer:
                         srv.bandwidth.set_download_limit(settings, mb)
                         self._json(200, {"ok": True, "mbps": mb})
                     elif self.path == "/api/next_episode":
-                        nxt = srv._next_episode_path(srv.current_path) if srv.current_path else None
-                        if not nxt or not os.path.isfile(nxt):
+                        if not srv.playing_path or not os.path.isfile(srv.playing_path):
                             self._json(404, {"error": "No next episode"})
                             return
-                        srv._play_path_on_tv(nxt)
+                        folder = os.path.dirname(srv.playing_path)
+                        sibs = sorted(
+                            (os.path.join(folder, n) for n in os.listdir(folder)
+                             if n.lower().endswith(VIDEO_EXTENSIONS) and "sample" not in n.lower()),
+                            key=lambda x: x.lower(),
+                        )
+                        nc = os.path.normcase(srv.playing_path)
+                        nxt = next((sibs[i + 1] for i, p in enumerate(sibs) if os.path.normcase(p) == nc and i + 1 < len(sibs)), None)
+                        if not nxt:
+                            self._json(404, {"error": "No next episode"})
+                            return
+                        threading.Thread(target=srv._play_file, args=(nxt,), daemon=True).start()
                         self._json(200, {"ok": True})
                     elif self.path == "/api/watchlist":
                         item = body.get("item") or {}
@@ -2687,9 +2728,12 @@ class WebRemoteServer:
                     elif self.path == "/api/volume":
                         vol = max(0, min(100, int(body.get("vol", 20))))
                         r.set_volume(vol)
+                        srv._vol_cache = vol
+                        srv._vol_cache_ts = time.time()
                         self._json(200, {"ok": True})
                     elif self.path == "/api/mute":
                         r.set_mute(not r.get_mute())
+                        srv._vol_cache_ts = 0.0
                         self._json(200, {"ok": True})
                     else:
                         self.send_error(404)
