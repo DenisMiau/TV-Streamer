@@ -233,13 +233,34 @@ def resolve_save_dir(name: str, category: str, settings: dict) -> str:
     return (settings.get("bt_download_dir") or "").strip()
 
 
+_SEASON_NUM_RE = re.compile(r"\bS(\d{1,2})(?:E\d{1,3}|\b)|\bSeason[ ._-]*(\d{1,2})\b", re.IGNORECASE)
+
+
+def extract_season_number(name: str):
+    """Return integer season number parsed from a torrent name (e.g. S02E05 -> 2, Season 3 -> 3), or None."""
+    m = _SEASON_NUM_RE.search(name or "")
+    if not m:
+        return None
+    try:
+        return int(m.group(1) or m.group(2))
+    except (TypeError, ValueError):
+        return None
+
+
 def filter_results(results: list, quality: str = "all", freeleech_only: bool = False) -> list:
-    """Filter FileList results by quality ('all', '1080p+', '4k') and FreeLeech (720p/SD always excluded)."""
+    """Filter torrent results by quality ('all', '1080p+', '1080p', '4k') and FreeLeech (720p/SD always excluded)."""
     out = [r for r in (results or []) if not is_low_quality(r.get("name", ""), r.get("category", ""))]
     if freeleech_only:
         out = [r for r in out if r.get("freeleech")]
     if quality == "4k":
         out = [r for r in out if _4K_RE.search(r.get("name", "") + " " + r.get("category", ""))]
+    elif quality == "1080p":
+        out = [
+            r for r in out
+            if _1080_RE.search(r.get("name", "") + " " + r.get("category", ""))
+            and not _4K_RE.search(r.get("name", "") + " " + r.get("category", ""))
+            and not _CAM_RE.search(r.get("name", ""))
+        ]
     elif quality == "1080p+":
         out = [
             r for r in out
@@ -360,7 +381,21 @@ def check_tracked_series(settings: dict) -> list:
         except Exception:  # noqa: BLE001
             continue
         res = [r for r in res if is_series(r.get("name", ""), r.get("category", ""))]
-        res = filter_results(res, quality=qual if qual in ("1080p+", "4k") else "all")
+        res = filter_results(
+            res,
+            quality=qual if qual in ("1080p+", "1080p", "4k") else "all",
+            freeleech_only=bool(entry.get("only_freeleech")),
+        )
+        if entry.get("skip_dovi"):
+            res = [r for r in res if not (r.get("dovi_no_hdr") or is_dovi_no_hdr(r.get("name", "")))]
+        watched_seasons = set()
+        for s in (entry.get("watched_seasons") or []):
+            try:
+                watched_seasons.add(int(s))
+            except (TypeError, ValueError):
+                pass
+        if watched_seasons:
+            res = [r for r in res if extract_season_number(r.get("name", "")) not in watched_seasons]
         seen = set(entry.get("last_seen_ids") or [])
         if not seen:
             # First run: baseline existing episodes so we only notify on genuinely NEW ones

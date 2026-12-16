@@ -6,8 +6,8 @@ import webbrowser
 from PySide6.QtCore import QObject, QRunnable, QSize, Qt, QThreadPool, QTimer, Signal
 from PySide6.QtGui import QFont, QPixmap
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QDialog, QFrame, QHBoxLayout, QLabel, QLineEdit,
-    QListWidget, QListWidgetItem, QMessageBox, QPushButton, QScrollArea, QVBoxLayout, QWidget,
+    QCheckBox, QComboBox, QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
+    QListWidget, QListWidgetItem, QMessageBox, QPushButton, QScrollArea, QSpinBox, QVBoxLayout, QWidget,
 )
 
 from .. import config, filelist, i18n, themes, tmdb
@@ -52,8 +52,169 @@ def _save_dialog_size(dlg, settings: dict, key: str):
             pass
 
 
+def _format_watched_seasons(seasons) -> str:
+    """Format a list of watched season numbers compactly, e.g. [1,2,3,5] -> 'S1–S3, S5'."""
+    nums = sorted({int(s) for s in (seasons or []) if str(s).isdigit() and int(s) > 0})
+    if not nums:
+        return ""
+    ranges = []
+    start = prev = nums[0]
+    for n in nums[1:]:
+        if n == prev + 1:
+            prev = n
+        else:
+            ranges.append(f"S{start}" if start == prev else f"S{start}–S{prev}")
+            start = prev = n
+    ranges.append(f"S{start}" if start == prev else f"S{start}–S{prev}")
+    return ", ".join(ranges)
+
+
+class _TrackSeriesConfigDialog(QDialog):
+    """Configure format/quality, auto-download, FreeLeech, DoVi, and already-watched seasons for a tracked series."""
+
+    def __init__(self, entry: dict, lang: str, total_seasons: int = 0, parent=None):
+        super().__init__(parent)
+        self.t = lambda k, **kw: i18n.tr(lang, k, **kw)
+        self.setWindowTitle(self.t("trk_cfg_title"))
+        self.setMinimumWidth(460)
+        self._entry = dict(entry or {})
+
+        root = QVBoxLayout(self)
+        root.setSpacing(10)
+
+        # Series title
+        name_lbl = QLabel(self._entry.get("name") or "")
+        nf = name_lbl.font()
+        nf.setPointSize(12)
+        nf.setBold(True)
+        name_lbl.setFont(nf)
+        name_lbl.setWordWrap(True)
+        root.addWidget(name_lbl)
+
+        # Quality / Format selector
+        q_row = QHBoxLayout()
+        q_row.addWidget(QLabel(self.t("trk_quality_lbl")))
+        self.qual_cb = QComboBox()
+        self.qual_cb.addItem(self.t("trk_qual_1080p_plus"), "1080p+")
+        self.qual_cb.addItem(self.t("trk_qual_4k"), "4k")
+        self.qual_cb.addItem(self.t("trk_qual_1080p"), "1080p")
+        self.qual_cb.addItem(self.t("trk_qual_all"), "all")
+        cur_q = self._entry.get("quality") or "1080p+"
+        qi = self.qual_cb.findData(cur_q)
+        if qi >= 0:
+            self.qual_cb.setCurrentIndex(qi)
+        q_row.addWidget(self.qual_cb, 1)
+        root.addLayout(q_row)
+
+        # Options checkboxes
+        self.auto_chk = QCheckBox("⬇ " + self.t("fl_auto_dl"))
+        self.auto_chk.setChecked(bool(self._entry.get("auto_download", False)))
+        root.addWidget(self.auto_chk)
+
+        self.fl_chk = QCheckBox("⚡ " + self.t("trk_only_fl"))
+        self.fl_chk.setChecked(bool(self._entry.get("only_freeleech", False)))
+        root.addWidget(self.fl_chk)
+
+        self.dovi_chk = QCheckBox(self.t("trk_skip_dovi"))
+        self.dovi_chk.setChecked(bool(self._entry.get("skip_dovi", True)))
+        root.addWidget(self.dovi_chk)
+
+        # Watched seasons section
+        sep = QFrame()
+        sep.setFrameShape(QFrame.HLine)
+        sep.setStyleSheet("color: rgba(255,255,255,0.12);")
+        root.addWidget(sep)
+
+        ws_lbl = QLabel(self.t("trk_watched_seasons_lbl"))
+        ws_lbl.setStyleSheet("font-weight: 600;")
+        root.addWidget(ws_lbl)
+
+        ws_hint = QLabel(self.t("trk_seasons_hint"))
+        ws_hint.setWordWrap(True)
+        ws_hint.setStyleSheet("color: #9aa0a6; font-size: 11px;")
+        root.addWidget(ws_hint)
+
+        existing_ws = {int(s) for s in (self._entry.get("watched_seasons") or []) if str(s).isdigit() and int(s) > 0}
+        max_known = max([int(total_seasons or 0), int(self._entry.get("seasons_count") or 0), max(existing_ws, default=0)])
+        n_seasons = max(max_known, 12) if max_known <= 0 else max(max_known, 1)
+        # Allow selecting up to at least n_seasons (cap UI grid cleanly at 40)
+        n_seasons = min(n_seasons, 40)
+        self._n_seasons = n_seasons
+
+        quick_row = QHBoxLayout()
+        quick_row.addWidget(QLabel(self.t("trk_seasons_up_to")))
+        self.upto_spin = QSpinBox()
+        self.upto_spin.setRange(0, n_seasons)
+        self.upto_spin.setValue(0)
+        self.upto_spin.setFixedWidth(64)
+        self.upto_spin.valueChanged.connect(self._mark_up_to)
+        quick_row.addWidget(self.upto_spin)
+        clear_btn = QPushButton(self.t("trk_seasons_clear"))
+        clear_btn.clicked.connect(self._clear_seasons)
+        quick_row.addWidget(clear_btn)
+        quick_row.addStretch()
+        root.addLayout(quick_row)
+
+        grid_host = QWidget()
+        grid = QGridLayout(grid_host)
+        grid.setContentsMargins(4, 4, 4, 4)
+        grid.setHorizontalSpacing(12)
+        grid.setVerticalSpacing(6)
+        self._season_chks = {}
+        cols = 5
+        for s_num in range(1, n_seasons + 1):
+            cb = QCheckBox(f"S{s_num}")
+            cb.setChecked(s_num in existing_ws)
+            self._season_chks[s_num] = cb
+            grid.addWidget(cb, (s_num - 1) // cols, (s_num - 1) % cols)
+
+        if n_seasons > 15:
+            sc = QScrollArea()
+            sc.setWidgetResizable(True)
+            sc.setFrameShape(QFrame.NoFrame)
+            sc.setMaximumHeight(160)
+            sc.setWidget(grid_host)
+            root.addWidget(sc)
+        else:
+            root.addWidget(grid_host)
+
+        # Save / Cancel
+        btns = QHBoxLayout()
+        btns.addStretch()
+        cancel_btn = QPushButton(self.t("close"))
+        cancel_btn.clicked.connect(self.reject)
+        save_btn = QPushButton(self.t("trk_save_btn"))
+        save_btn.setProperty("accent", True)
+        save_btn.clicked.connect(self.accept)
+        btns.addWidget(cancel_btn)
+        btns.addWidget(save_btn)
+        root.addLayout(btns)
+
+    def _mark_up_to(self, val: int):
+        for s_num, cb in self._season_chks.items():
+            cb.setChecked(s_num <= val)
+
+    def _clear_seasons(self):
+        self.upto_spin.blockSignals(True)
+        self.upto_spin.setValue(0)
+        self.upto_spin.blockSignals(False)
+        for cb in self._season_chks.values():
+            cb.setChecked(False)
+
+    def result_entry(self) -> dict:
+        out = dict(self._entry)
+        out["quality"] = self.qual_cb.currentData() or "1080p+"
+        out["auto_download"] = self.auto_chk.isChecked()
+        out["only_freeleech"] = self.fl_chk.isChecked()
+        out["skip_dovi"] = self.dovi_chk.isChecked()
+        out["watched_seasons"] = sorted(s for s, cb in self._season_chks.items() if cb.isChecked())
+        if self._n_seasons and not out.get("seasons_count"):
+            out["seasons_count"] = self._n_seasons
+        return out
+
+
 class _TrackedSeriesDialog(QDialog):
-    """Manage tracked TV series (auto-check FileList for new episodes)."""
+    """Manage tracked TV series (search & add directly, configure quality & watched seasons, auto-check)."""
 
     def __init__(self, settings: dict, lang: str, on_check_now, parent=None, embedded: bool = False):
         super().__init__(parent)
@@ -62,6 +223,8 @@ class _TrackedSeriesDialog(QDialog):
         self.on_check_now = on_check_now
         self._embedded = embedded
         self._closed = False
+        self._jobs = set()
+        self._search_results = []
         self.finished.connect(self._on_finished)
         t = lambda k, **kw: i18n.tr(lang, k, **kw)
         self.t = t
@@ -69,24 +232,64 @@ class _TrackedSeriesDialog(QDialog):
         if embedded:
             self.setWindowFlags(Qt.Widget)
         else:
-            _restore_dialog_size(self, settings, "tracked_series", 680, 460)
+            _restore_dialog_size(self, settings, "tracked_series", 720, 520)
 
         root = QVBoxLayout(self)
         if embedded:
             root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(10)
+
+        # Inline TV Series Search bar
+        s_row = QHBoxLayout()
+        s_row.setSpacing(6)
+        self.search_ed = QLineEdit()
+        self.search_ed.setPlaceholderText(t("trk_search_ph"))
+        self.search_ed.returnPressed.connect(self._do_search)
+        self.search_btn = QPushButton("🔍 " + t("trk_search_btn"))
+        self.search_btn.setProperty("accent", True)
+        self.search_btn.clicked.connect(self._do_search)
+        self.clear_search_btn = QPushButton("✕")
+        self.clear_search_btn.setFixedWidth(32)
+        self.clear_search_btn.setVisible(False)
+        self.clear_search_btn.clicked.connect(self._clear_search)
+        s_row.addWidget(self.search_ed, 1)
+        s_row.addWidget(self.search_btn)
+        s_row.addWidget(self.clear_search_btn)
+        root.addLayout(s_row)
+
+        self.search_status = QLabel("")
+        self.search_status.setStyleSheet("color: #9aa0a6; font-size: 12px;")
+        self.search_status.setVisible(False)
+        root.addWidget(self.search_status)
+
+        self.search_list = QListWidget()
+        self.search_list.setMaximumHeight(190)
+        self.search_list.setVisible(False)
+        self.search_list.itemDoubleClicked.connect(lambda _: self._add_selected_search_result())
+        root.addWidget(self.search_list)
+
+        self.add_search_btn = QPushButton(t("trk_add_btn"))
+        self.add_search_btn.setProperty("accent", True)
+        self.add_search_btn.setVisible(False)
+        self.add_search_btn.clicked.connect(self._add_selected_search_result)
+        root.addWidget(self.add_search_btn)
+
+        # Tracked series list
         self.list_w = QListWidget()
-        self.list_w.itemDoubleClicked.connect(lambda _: self._toggle_auto())
+        self.list_w.itemDoubleClicked.connect(lambda _: self._edit_selected())
         root.addWidget(self.list_w, 1)
 
         btns = QHBoxLayout()
         self.check_btn = QPushButton(t("fl_check_now"))
         self.check_btn.clicked.connect(self._check)
+        self.edit_btn = QPushButton(t("trk_edit_btn"))
+        self.edit_btn.clicked.connect(self._edit_selected)
         self.toggle_btn = QPushButton("⬇ " + t("fl_auto_dl"))
         self.toggle_btn.clicked.connect(self._toggle_auto)
         self.rem_btn = QPushButton(t("fl_remove_track"))
         self.rem_btn.clicked.connect(self._remove)
         btns.addWidget(self.check_btn)
+        btns.addWidget(self.edit_btn)
         btns.addWidget(self.toggle_btn)
         btns.addWidget(self.rem_btn)
         btns.addStretch()
@@ -100,6 +303,122 @@ class _TrackedSeriesDialog(QDialog):
     def refresh(self):
         self._reload()
 
+    def _is_already_tracked(self, title: str, imdb_id: str = "") -> bool:
+        tl = (title or "").strip().lower()
+        im = (imdb_id or "").strip().lower()
+        for trk in (self.settings.get("tracked_series") or []):
+            if im and (trk.get("imdb") or "").strip().lower() == im:
+                return True
+            if tl and (trk.get("name") or "").strip().lower() == tl:
+                return True
+        return False
+
+    def _do_search(self):
+        q = self.search_ed.text().strip()
+        if not q:
+            return
+        self.search_btn.setEnabled(False)
+        self.search_status.setText(self.t("trk_searching"))
+        self.search_status.setVisible(True)
+        self.clear_search_btn.setVisible(True)
+        self.search_list.clear()
+        self.search_list.setVisible(False)
+        self.add_search_btn.setVisible(False)
+        api_key = (self.settings.get("tmdb_api_key") or "").strip()
+        job = _Job(tmdb.search_tv_series, q, api_key, self.lang, 10)
+        self._jobs.add(job)
+        job.sig.done.connect(lambda res, j=job: self._on_search_done(res, j), Qt.QueuedConnection)
+        job.sig.failed.connect(lambda err, j=job: self._on_search_done([], j), Qt.QueuedConnection)
+        QThreadPool.globalInstance().start(job)
+
+    def _on_search_done(self, results, job):
+        self._jobs.discard(job)
+        if self._closed:
+            return
+        self.search_btn.setEnabled(True)
+        self._search_results = list(results or [])
+        self.search_list.clear()
+        if not self._search_results:
+            self.search_status.setText(self.t("trk_no_results"))
+            self.search_status.setVisible(True)
+            self.search_list.setVisible(False)
+            self.add_search_btn.setVisible(False)
+            return
+        self.search_status.setVisible(False)
+        for item in self._search_results:
+            title = item.get("title") or "?"
+            yr = f" ({item['year']})" if item.get("year") else ""
+            rt = f"  ★ {item['rating']}" if item.get("rating") else ""
+            already = f"   ✓ {self.t('trk_already_tracked')}" if self._is_already_tracked(title, item.get("imdb_id", "")) else ""
+            self.search_list.addItem(f"{title}{yr}{rt}{already}")
+        self.search_list.setCurrentRow(0)
+        self.search_list.setVisible(True)
+        self.add_search_btn.setVisible(True)
+
+    def _clear_search(self):
+        self.search_ed.clear()
+        self._search_results = []
+        self.search_list.clear()
+        self.search_list.setVisible(False)
+        self.add_search_btn.setVisible(False)
+        self.search_status.setVisible(False)
+        self.clear_search_btn.setVisible(False)
+
+    def _add_selected_search_result(self):
+        row = self.search_list.currentRow()
+        if not (0 <= row < len(self._search_results)):
+            return
+        item = self._search_results[row]
+        self.add_search_btn.setEnabled(False)
+        api_key = (self.settings.get("tmdb_api_key") or "").strip()
+        job = _Job(tmdb.fetch_tv_details, int(item.get("tmdb_id") or 0), item.get("imdb_id") or "", api_key, self.lang)
+        self._jobs.add(job)
+        job.sig.done.connect(lambda det, it=item, j=job: self._open_add_config(it, det, j), Qt.QueuedConnection)
+        job.sig.failed.connect(lambda _err, it=item, j=job: self._open_add_config(it, {}, j), Qt.QueuedConnection)
+        QThreadPool.globalInstance().start(job)
+
+    def _open_add_config(self, item: dict, details: dict, job):
+        self._jobs.discard(job)
+        if self._closed:
+            return
+        self.add_search_btn.setEnabled(True)
+        det = details or {}
+        imdb_id = (det.get("imdb_id") or item.get("imdb_id") or "").strip()
+        # Use original/English title when possible so torrent tracker matching is accurate
+        name = (det.get("title") or item.get("original_title") or item.get("title") or "").strip()
+        seasons_count = int(det.get("seasons") or item.get("seasons") or 0)
+        entry = {
+            "name": name,
+            "imdb": imdb_id,
+            "quality": "1080p+",
+            "auto_download": False,
+            "only_freeleech": False,
+            "skip_dovi": True,
+            "watched_seasons": [],
+            "seasons_count": seasons_count,
+            "last_seen_ids": [],
+        }
+        dlg = _TrackSeriesConfigDialog(entry, self.lang, total_seasons=seasons_count, parent=self)
+        if dlg.exec() != QDialog.Accepted:
+            return
+        new_entry = dlg.result_entry()
+        tracked = self.settings.setdefault("tracked_series", [])
+        # Update existing entry if already tracked, else append
+        updated = False
+        for i, existing in enumerate(tracked):
+            same_imdb = imdb_id and (existing.get("imdb") or "").strip().lower() == imdb_id.lower()
+            same_name = (existing.get("name") or "").strip().lower() == name.lower()
+            if same_imdb or same_name:
+                new_entry["last_seen_ids"] = existing.get("last_seen_ids") or []
+                tracked[i] = new_entry
+                updated = True
+                break
+        if not updated:
+            tracked.append(new_entry)
+        config.save_settings(self.settings)
+        self._clear_search()
+        self._reload()
+
     def _reload(self):
         self.list_w.clear()
         tracked = self.settings.get("tracked_series") or []
@@ -109,13 +428,35 @@ class _TrackedSeriesDialog(QDialog):
             self.list_w.addItem(it)
             self.rem_btn.setEnabled(False)
             self.toggle_btn.setEnabled(False)
+            self.edit_btn.setEnabled(False)
             return
         self.rem_btn.setEnabled(True)
         self.toggle_btn.setEnabled(True)
+        self.edit_btn.setEnabled(True)
         for trk in tracked:
             auto = "⬇ Auto" if trk.get("auto_download") else "🔔 Notify"
-            lbl = f"{trk.get('name', '?')}   [{trk.get('quality', '1080p+')}]   ({auto})"
-            self.list_w.addItem(lbl)
+            parts = [f"{trk.get('name', '?')}", f"[{trk.get('quality', '1080p+')}]", f"({auto})"]
+            if trk.get("only_freeleech"):
+                parts.append("⚡ FL")
+            ws_txt = _format_watched_seasons(trk.get("watched_seasons"))
+            if ws_txt:
+                parts.append("✓ " + self.t("trk_seasons_badge", seasons=ws_txt))
+            self.list_w.addItem("   ".join(parts))
+
+    def _edit_selected(self):
+        row = self.list_w.currentRow()
+        tracked = self.settings.get("tracked_series") or []
+        if not (0 <= row < len(tracked)):
+            return
+        entry = tracked[row]
+        dlg = _TrackSeriesConfigDialog(
+            entry, self.lang, total_seasons=int(entry.get("seasons_count") or 0), parent=self
+        )
+        if dlg.exec() == QDialog.Accepted:
+            tracked[row] = dlg.result_entry()
+            config.save_settings(self.settings)
+            self._reload()
+            self.list_w.setCurrentRow(row)
 
     def _toggle_auto(self):
         row = self.list_w.currentRow()

@@ -955,3 +955,110 @@ def fetch_info(path, api_key="", ui_lang="en", provider=None, omdb_api_key=""):
     }
     _write_json_atomic(meta_file, info)
     return info
+
+
+def search_tv_series(query: str, api_key: str = "", ui_lang: str = "ro", limit: int = 10) -> list:
+    """Search TV series by title (uses TMDB if api_key is set, else free Cinemeta fallback)."""
+    q = (query or "").strip()
+    if not q:
+        return []
+    api_key = (api_key or "").strip()
+    out = []
+    if api_key:
+        try:
+            lang_param = "ro-RO" if ui_lang == "ro" else "en-US"
+            params = {"query": q, "language": lang_param, "include_adult": "false"}
+            url = f"https://api.themoviedb.org/3/search/tv?{urllib.parse.urlencode(params)}"
+            data = _request_json(url, api_key)
+            for item in (data.get("results") or [])[:limit]:
+                title = (item.get("name") or item.get("original_name") or "").strip()
+                if not title:
+                    continue
+                out.append({
+                    "title": title,
+                    "original_title": (item.get("original_name") or title).strip(),
+                    "year": str(item.get("first_air_date") or "")[:4],
+                    "rating": round(float(item.get("vote_average") or 0), 1),
+                    "tmdb_id": int(item.get("id") or 0),
+                    "imdb_id": "",
+                    "seasons": 0,
+                    "overview": (item.get("overview") or "").strip(),
+                })
+            if out:
+                return out
+        except Exception:  # noqa: BLE001
+            pass
+
+    # Free Cinemeta fallback (no API key needed)
+    try:
+        url = f"https://v3-cinemeta.strem.io/catalog/series/top/search={urllib.parse.quote(q)}.json"
+        req = urllib.request.Request(url, headers={"Accept": "application/json", "User-Agent": "TVStreamer/1.0"})
+        with urllib.request.urlopen(req, timeout=8) as r:
+            data = json.loads(r.read().decode("utf-8"))
+        for m in (data.get("metas") or [])[:limit]:
+            title = (m.get("name") or "").strip()
+            if not title:
+                continue
+            rel = str(m.get("releaseInfo") or m.get("year") or "")
+            try:
+                rating = round(float(m.get("imdbRating") or 0), 1)
+            except (TypeError, ValueError):
+                rating = 0.0
+            imdb_id = str(m.get("imdb_id") or m.get("id") or "").strip()
+            if not imdb_id.startswith("tt"):
+                imdb_id = ""
+            out.append({
+                "title": title,
+                "original_title": title,
+                "year": rel[:4],
+                "rating": rating,
+                "tmdb_id": 0,
+                "imdb_id": imdb_id,
+                "seasons": 0,
+                "overview": (m.get("description") or "").strip(),
+            })
+    except Exception:  # noqa: BLE001
+        pass
+    return out
+
+
+def fetch_tv_details(tmdb_id: int = 0, imdb_id: str = "", api_key: str = "", ui_lang: str = "ro") -> dict:
+    """Fetch number of seasons and IMDb ID for a TV series (TMDB or free Cinemeta fallback)."""
+    api_key = (api_key or "").strip()
+    imdb_id = (imdb_id or "").strip()
+    seasons = 0
+    title = ""
+    if tmdb_id and api_key:
+        try:
+            lang_param = "ro-RO" if ui_lang == "ro" else "en-US"
+            url = f"https://api.themoviedb.org/3/tv/{int(tmdb_id)}?language={lang_param}&append_to_response=external_ids"
+            data = _request_json(url, api_key)
+            seasons = int(data.get("number_of_seasons") or 0)
+            ext = data.get("external_ids") or {}
+            if ext.get("imdb_id"):
+                imdb_id = str(ext["imdb_id"]).strip()
+            title = (data.get("original_name") or data.get("name") or "").strip()
+        except Exception:  # noqa: BLE001
+            pass
+    if not seasons and imdb_id.startswith("tt"):
+        try:
+            url = f"https://v3-cinemeta.strem.io/meta/series/{urllib.parse.quote(imdb_id)}.json"
+            req = urllib.request.Request(url, headers={"Accept": "application/json", "User-Agent": "TVStreamer/1.0"})
+            with urllib.request.urlopen(req, timeout=8) as r:
+                data = json.loads(r.read().decode("utf-8"))
+            meta = data.get("meta") or {}
+            if not title:
+                title = (meta.get("name") or "").strip()
+            vids = meta.get("videos") or []
+            max_s = 0
+            for v in vids:
+                try:
+                    sn = int(v.get("season") or 0)
+                    if 0 < sn <= 60:
+                        max_s = max(max_s, sn)
+                except (TypeError, ValueError):
+                    pass
+            seasons = max_s
+        except Exception:  # noqa: BLE001
+            pass
+    return {"seasons": seasons, "imdb_id": imdb_id, "title": title}

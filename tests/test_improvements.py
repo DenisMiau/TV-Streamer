@@ -1152,6 +1152,58 @@ javascript:alert(1)
         app.removeEventFilter(flt)
 
 
+def test_tracked_series_filters_and_seasons():
+    from app.ui.filelist_dialog import _format_watched_seasons
+
+    # Season number extraction from torrent names
+    assert filelist.extract_season_number("Rings.of.Power.S02E05.1080p.WEB-DL.mkv") == 2
+    assert filelist.extract_season_number("Severance.Season.3.2160p.WEB-DL") == 3
+    assert filelist.extract_season_number("The.Boys.S10.1080p.AMZN") == 10
+    assert filelist.extract_season_number("Inception.2010.2160p.BluRay.mkv") is None
+
+    # Compact watched-seasons badge formatting
+    assert _format_watched_seasons([1, 2, 3, 5]) == "S1–S3, S5"
+    assert _format_watched_seasons([2]) == "S2"
+    assert _format_watched_seasons([]) == ""
+
+    # filter_results quality='1080p' keeps 1080p and excludes 4K/2160p
+    sample = [
+        {"id": 1, "name": "Show.S03E01.1080p.WEB-DL", "category": "Seriale HD", "freeleech": True, "seeders": 50},
+        {"id": 2, "name": "Show.S03E01.2160p.4K.WEB-DL", "category": "Seriale 4K", "freeleech": True, "seeders": 80},
+        {"id": 3, "name": "Show.S01E02.1080p.WEB-DL", "category": "Seriale HD", "freeleech": True, "seeders": 120},
+        {"id": 4, "name": "Show.S02.1080p.WEB-DL", "category": "Seriale HD", "freeleech": True, "seeders": 90},
+        {"id": 5, "name": "Show.S03E02.1080p.DV.WEB-DL", "category": "Seriale HD", "freeleech": False, "seeders": 60},
+    ]
+    only_1080 = filelist.filter_results(sample, quality="1080p", freeleech_only=True)
+    assert [r["id"] for r in only_1080] == [1, 3, 4], only_1080
+
+    # check_tracked_series skips watched seasons [1, 2], honors quality='1080p' & only_freeleech
+    orig_cfg, orig_search, orig_save = filelist.is_configured, filelist.search_provider, config.save_settings
+    try:
+        filelist.is_configured = lambda s: True
+        filelist.search_provider = lambda q, s, category="video", limit=40: list(sample)
+        config.save_settings = lambda s: None
+        settings = {
+            "tracked_series": [{
+                "name": "Show",
+                "imdb": "tt1234567",
+                "quality": "1080p",
+                "auto_download": False,
+                "only_freeleech": True,
+                "skip_dovi": True,
+                "watched_seasons": [1, 2],
+                "last_seen_ids": [999],
+            }]
+        }
+        found = filelist.check_tracked_series(settings)
+        assert len(found) == 1 and found[0]["torrent"]["id"] == 1, found
+        # Watched seasons S01 (id=3) and S02 (id=4) were ignored; 4K (id=2) and non-FL (id=5) were ignored!
+    finally:
+        filelist.is_configured = orig_cfg
+        filelist.search_provider = orig_search
+        config.save_settings = orig_save
+
+
 if __name__ == "__main__":
     test_lan_ip()
     test_bandwidth_manual_and_cooldown()
@@ -1174,4 +1226,5 @@ if __name__ == "__main__":
     test_bug_report_dialog_and_privacy()
     test_profiles_watchlist_pwa()
     test_iptv_live_tv()
+    test_tracked_series_filters_and_seasons()
     print("ALL IMPROVEMENT TESTS PASSED")
