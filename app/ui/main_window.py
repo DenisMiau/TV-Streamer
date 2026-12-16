@@ -2602,15 +2602,58 @@ class MainWindow(QMainWindow):
         eps = [ep.get("path") for ep in (entry.get("episodes") or []) if ep.get("path")]
         if not eps:
             return
+        eps_norm = {os.path.normcase(p) for p in eps}
         watched = self.settings.setdefault("watched", [])
         watched_norm = {os.path.normcase(w) for w in watched}
         all_watched = all(os.path.normcase(p) in watched_norm for p in eps)
+        positions = self.settings.setdefault("positions", {})
+        recent = self.settings.get("recent", [])
+
         menu = QMenu(self)
+        act_q = menu.addAction(self.t("queue_add"))
+        col_menu = menu.addMenu(self.t("col_add_menu"))
+        col_actions = {}
+        for cname in sorted((self.settings.get("collections") or {}).keys()):
+            col_actions[col_menu.addAction(f"📚 {cname}")] = ("add", cname)
+        act_new_col = col_menu.addAction(self.t("col_new_item"))
+        in_cols = sorted({c for p in eps for c in config.collections_for_path(self.settings, p)})
+        for cname in in_cols:
+            col_actions[menu.addAction(self.t("col_rem_menu", name=cname))] = ("rem", cname)
+        menu.addSeparator()
         act_w = menu.addAction(self.t("mark_series_unwatched" if all_watched else "mark_series_watched"))
+        has_pos = any(os.path.normcase(k) in eps_norm for k in positions)
+        has_rec = any(os.path.normcase(r) in eps_norm for r in recent)
+        act_r = menu.addAction(self.t("clear_resume")) if has_pos else None
+        act_cw = menu.addAction(self.t("remove_from_cw")) if (has_pos or has_rec) else None
+        menu.addSeparator()
+        act_del = menu.addAction(self.t("delete_file_menu"))
+
         chosen = menu.exec(global_pos)
-        if chosen == act_w:
-            eps_norm = {os.path.normcase(p) for p in eps}
-            positions = self.settings.setdefault("positions", {})
+        if not chosen:
+            return
+        if chosen == act_q:
+            to_q = [p for p in eps if os.path.normcase(p) not in watched_norm] or eps
+            for p in to_q:
+                self._add_to_queue(p)
+        elif chosen == act_new_col:
+            cname, ok = QInputDialog.getText(self, self.t("col_new_title"), self.t("col_new_prompt"))
+            if ok and cname.strip():
+                for p in eps:
+                    config.add_to_collection(self.settings, cname.strip(), p)
+                self.save_settings()
+                self._refresh_collection_combo()
+        elif chosen in col_actions:
+            act_kind, cname = col_actions[chosen]
+            for p in eps:
+                if act_kind == "add":
+                    config.add_to_collection(self.settings, cname, p)
+                else:
+                    config.remove_from_collection(self.settings, cname, p)
+            self.save_settings()
+            self._refresh_collection_combo()
+            if self.col_combo.currentData():
+                self._rebuild_poster_grid()
+        elif chosen == act_w:
             watched_at = self.settings.setdefault("watched_at", {})
             now_ts = int(time.time())
             if all_watched:
@@ -2627,6 +2670,45 @@ class MainWindow(QMainWindow):
                     positions.pop(p, None)
             self.save_settings()
             self._populate_library()
+        elif act_r and chosen == act_r:
+            for k in list(positions.keys()):
+                if os.path.normcase(k) in eps_norm:
+                    positions.pop(k, None)
+            self.save_settings()
+            self._populate_library()
+        elif act_cw and chosen == act_cw:
+            self.settings["recent"] = [r for r in recent if os.path.normcase(r) not in eps_norm]
+            for k in list(positions.keys()):
+                if os.path.normcase(k) in eps_norm:
+                    positions.pop(k, None)
+            self.save_settings()
+            self._populate_library()
+        elif chosen == act_del:
+            label = f"{entry.get('title') or 'Serial'} ({len(eps)} ep)"
+            ans = QMessageBox.question(
+                self, config.APP_NAME, self.t("delete_file_confirm", name=label),
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
+            )
+            if ans == QMessageBox.Yes:
+                deleted = 0
+                for p in eps:
+                    if config.send_to_trash(p):
+                        deleted += 1
+                if deleted:
+                    self.settings["recent"] = [r for r in recent if os.path.normcase(r) not in eps_norm]
+                    self.settings["watched"] = [w for w in watched if os.path.normcase(w) not in eps_norm]
+                    for k in list(positions.keys()):
+                        if os.path.normcase(k) in eps_norm:
+                            positions.pop(k, None)
+                    for c_name in list((self.settings.get("collections") or {}).keys()):
+                        for p in eps:
+                            config.remove_from_collection(self.settings, c_name, p)
+                    self.save_settings()
+                    self._refresh_collection_combo()
+                    self._populate_library()
+                    self.status(self.t("status_file_deleted", name=label))
+                else:
+                    self.status(self.t("status_delete_failed"), error=True)
 
     def _show_path_context_menu(self, path, global_pos):
         if not path:
