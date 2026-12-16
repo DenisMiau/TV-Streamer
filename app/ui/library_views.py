@@ -144,14 +144,25 @@ class _PosterCard(QFrame):
 
         # Top-right watched checkmark or series episode count
         if entry.get("is_series"):
-            cnt = len(entry.get("episodes") or [])
+            eps = entry.get("episodes") or []
+            cnt = len(eps)
+            all_watched = bool(eps) and all(e.get("watched") for e in eps)
             s_lbl = QLabel(f"{cnt} ep", poster_box)
             s_lbl.setStyleSheet(
                 "background: rgba(12, 13, 16, 215); color: #cbd5e1; border: 1px solid rgba(255,255,255,35); "
                 "border-radius: 5px; padding: 2px 6px; font-size: 7.5pt; font-weight: 700;"
             )
             s_lbl.adjustSize()
-            s_lbl.move(self.POSTER_W - s_lbl.width() - 6, 6)
+            if all_watched:
+                chk = QLabel(poster_box)
+                chk.setFixedSize(22, 22)
+                chk.setAlignment(Qt.AlignCenter)
+                chk.setStyleSheet("background: #16a34a; border-radius: 11px;")
+                chk.setPixmap(icons.pixmap("check", "#ffffff", 13))
+                chk.move(self.POSTER_W - 28, 6)
+                s_lbl.move(self.POSTER_W - 32 - s_lbl.width(), 6)
+            else:
+                s_lbl.move(self.POSTER_W - s_lbl.width() - 6, 6)
         elif entry.get("watched"):
             chk = QLabel(poster_box)
             chk.setFixedSize(22, 22)
@@ -654,11 +665,20 @@ class PosterGridView(QWidget):
             if it.widget():
                 it.widget().deleteLater()
         for sn in s_nums:
-            cnt = len(seasons[sn])
-            btn = QPushButton(f"{i18n.tr(self._lang, 'series_season', n=sn)} ({cnt})")
+            s_eps = seasons[sn]
+            cnt = len(s_eps)
+            s_done = bool(s_eps) and all(e.get("watched") for e in s_eps)
+            lbl = f"{'✓ ' if s_done else ''}{i18n.tr(self._lang, 'series_season', n=sn)} ({cnt})"
+            btn = QPushButton(lbl)
             btn.setObjectName("filterPill")
             btn.setProperty("active", sn == self._active_season)
+            if s_done and sn != self._active_season:
+                btn.setStyleSheet("color: #4ade80; border-color: rgba(34, 197, 94, 0.5);")
             btn.setCursor(Qt.PointingHandCursor)
+            btn.setContextMenuPolicy(Qt.CustomContextMenu)
+            btn.customContextMenuRequested.connect(
+                lambda pos, b=btn, se=s_eps: self.series_context_menu.emit({"episodes": se}, b.mapToGlobal(pos))
+            )
             btn.clicked.connect(lambda _=False, n=sn: self._pick_season(n))
             self.season_row.addWidget(btn)
         self.season_row.addStretch()
