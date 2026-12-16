@@ -1,5 +1,5 @@
 """Application version and GitHub release repository metadata."""
 
-APP_VERSION = "1.1.0"
+APP_VERSION = "1.1.1"
 GITHUB_REPO = "DenisMiau/TV-Streamer"
 CONTACT_EMAIL = "denisbasta@proton.me"
