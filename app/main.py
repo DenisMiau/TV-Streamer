@@ -16,7 +16,8 @@ if not os.path.isfile(os.environ.get("SSL_CERT_FILE") or ""):
     except Exception:  # noqa: BLE001
         pass
 
-from PySide6.QtWidgets import QApplication
+from PySide6.QtCore import QEvent, QObject
+from PySide6.QtWidgets import QAbstractSpinBox, QApplication, QComboBox, QSlider
 
 from . import config, themes
 from .ui.bug_report_dialog import FAULTHANDLER_FILE, record_crash
@@ -62,6 +63,18 @@ def _install_crash_hooks():
         pass
 
 
+class _NoWheelChangeFilter(QObject):
+    """Prevent accidental mouse-wheel value changes on ComboBox / SpinBox / Slider app-wide."""
+
+    def eventFilter(self, obj, event):
+        if event.type() == QEvent.Wheel and isinstance(obj, (QComboBox, QAbstractSpinBox, QSlider)):
+            parent = obj.parentWidget()
+            if parent is not None:
+                QApplication.sendEvent(parent, event)
+            return True
+        return False
+
+
 def main():
     os.makedirs(config.DATA_DIR, exist_ok=True)
     logging.basicConfig(
@@ -80,6 +93,8 @@ def main():
     _install_crash_hooks()
     app = QApplication(sys.argv)
     app.setApplicationName(config.APP_NAME)
+    _wheel_filter = _NoWheelChangeFilter(app)
+    app.installEventFilter(_wheel_filter)
     app.setStyle("Fusion")
     saved = config.load_settings()
     themes.apply_theme(app, saved.get("ui_theme", "default"))

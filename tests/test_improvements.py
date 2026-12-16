@@ -1129,6 +1129,28 @@ javascript:alert(1)
     assert fmt_hm(480) == "8m"
     assert fmt_hm(3600) == "1h"
 
+    # Global _NoWheelChangeFilter prevents mouse wheel from changing QComboBox values
+    from PySide6.QtCore import QPoint, QPointF, Qt
+    from PySide6.QtGui import QWheelEvent
+    from PySide6.QtWidgets import QApplication, QComboBox
+    from app.main import _NoWheelChangeFilter
+    app = QApplication.instance() or QApplication([])
+    flt = _NoWheelChangeFilter(app)
+    app.installEventFilter(flt)
+    try:
+        cb = QComboBox()
+        cb.addItems(["A", "B", "C"])
+        cb.setCurrentIndex(0)
+        ev = QWheelEvent(
+            QPointF(5, 5), QPointF(5, 5), QPoint(0, 0), QPoint(0, -120),
+            Qt.NoButton, Qt.NoModifier, Qt.NoScrollPhase, False,
+        )
+        QApplication.sendEvent(cb, ev)
+        assert cb.currentIndex() == 0
+        cb.close()
+    finally:
+        app.removeEventFilter(flt)
+
 
 if __name__ == "__main__":
     test_lan_ip()
