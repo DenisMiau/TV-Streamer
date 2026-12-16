@@ -59,6 +59,20 @@ def fmt(seconds):
     return f"{h}:{m:02}:{s:02}" if h else f"{m}:{s:02}"
 
 
+def fmt_hm(seconds):
+    """Compact human-readable duration (e.g. '1h 54m', '56m', '8m')."""
+    seconds = max(0, int(seconds))
+    total_m = max(1, int(round(seconds / 60.0))) if seconds >= 30 else 0
+    if total_m == 0:
+        return f"{seconds}s"
+    h, m = divmod(total_m, 60)
+    if h and m:
+        return f"{h}h {m:02}m"
+    if h:
+        return f"{h}h"
+    return f"{m}m"
+
+
 def make_app_icon():
     pm = QPixmap(64, 64)
     pm.fill(Qt.transparent)
@@ -520,6 +534,7 @@ class MainWindow(QMainWindow):
         self.poster_grid.item_activated.connect(lambda p: self._select_path(p, auto_play=True))
         self.poster_grid.item_play_pc.connect(self.play_on_pc)
         self.poster_grid.item_context_menu.connect(self._show_path_context_menu)
+        self.poster_grid.series_context_menu.connect(self._show_series_context_menu)
         self.lib_stack.addWidget(self.poster_grid)
 
         self.tree = QTreeWidget()
@@ -635,6 +650,11 @@ class MainWindow(QMainWindow):
         self.tmdb_meta_label.setStyleSheet("color: #e5b84b; font-weight: 600; font-size: 9.5pt;")
         self.tmdb_meta_label.hide()
         meta_col.addWidget(self.tmdb_meta_label)
+
+        self.runtime_label = QLabel("")
+        self.runtime_label.setStyleSheet("color: #93c5fd; font-weight: 600; font-size: 9pt;")
+        self.runtime_label.hide()
+        meta_col.addWidget(self.runtime_label)
 
         self.tech_badges_row = QHBoxLayout()
         self.tech_badges_row.setSpacing(6)
@@ -2578,6 +2598,36 @@ class MainWindow(QMainWindow):
         if path:
             self._show_path_context_menu(path, self.tree.viewport().mapToGlobal(pos))
 
+    def _show_series_context_menu(self, entry: dict, global_pos):
+        eps = [ep.get("path") for ep in (entry.get("episodes") or []) if ep.get("path")]
+        if not eps:
+            return
+        watched = self.settings.setdefault("watched", [])
+        watched_norm = {os.path.normcase(w) for w in watched}
+        all_watched = all(os.path.normcase(p) in watched_norm for p in eps)
+        menu = QMenu(self)
+        act_w = menu.addAction(self.t("mark_series_unwatched" if all_watched else "mark_series_watched"))
+        chosen = menu.exec(global_pos)
+        if chosen == act_w:
+            eps_norm = {os.path.normcase(p) for p in eps}
+            positions = self.settings.setdefault("positions", {})
+            watched_at = self.settings.setdefault("watched_at", {})
+            now_ts = int(time.time())
+            if all_watched:
+                self.settings["watched"] = [w for w in watched if os.path.normcase(w) not in eps_norm]
+                for k in list(watched_at.keys()):
+                    if os.path.normcase(k) in eps_norm:
+                        watched_at.pop(k, None)
+            else:
+                for p in eps:
+                    if os.path.normcase(p) not in watched_norm:
+                        watched.append(p)
+                        watched_norm.add(os.path.normcase(p))
+                    watched_at[p] = now_ts
+                    positions.pop(p, None)
+            self.save_settings()
+            self._populate_library()
+
     def _show_path_context_menu(self, path, global_pos):
         if not path:
             return
@@ -2787,6 +2837,7 @@ class MainWindow(QMainWindow):
         self.backdrop_banner.set_backdrop(None)
         self.poster_label.hide()
         self.tmdb_meta_label.hide()
+        self.runtime_label.hide()
         self.tmdb_overview_scroll.hide()
         self._set_tech_badges(config.media_badges(path))
         self.poster_grid.set_selected_path(path)
@@ -2852,8 +2903,20 @@ class MainWindow(QMainWindow):
     @staticmethod
     def _analyse(path):
         tracks = mkv.list_tracks(path) if path.lower().endswith(".mkv") else []
+        externals = config.external_subtitles(path)
         probe_info = transcoder.probe(path)
-        return tracks, config.external_subtitles(path), probe_info
+        if probe_info and probe_info.get("duration") and probe_info.get("credits_start") is None and externals:
+            dur = float(probe_info["duration"])
+            for ext in externals[:2]:
+                try:
+                    with open(ext, "rb") as sf:
+                        cs = subtitles.last_dialogue_end_sec(sf.read(), duration=dur)
+                    if cs is not None:
+                        probe_info["credits_start"] = cs
+                        break
+                except OSError:
+                    continue
+        return tracks, externals, probe_info
 
     def _show_analysis(self, path, result):
         if path != self.selected_path:
@@ -2863,6 +2926,18 @@ class MainWindow(QMainWindow):
         subs = [t for t in tracks if t["kind"] == "subtitle"]
         parts = [self.info_label.text().split("  •  ")[0]]
         if probe_info:
+            dur_s = int(probe_info.get("duration") or 0)
+            if dur_s > 0:
+                cs = probe_info.get("credits_start")
+                if cs is not None and int(dur_s * 0.78) <= int(cs) < dur_s - 15:
+                    main_s = int(cs)
+                    cred_s = max(0, dur_s - main_s)
+                    self.runtime_label.setText(
+                        self.t("runtime_split", total=fmt_hm(dur_s), main=fmt_hm(main_s), credits=fmt_hm(cred_s))
+                    )
+                else:
+                    self.runtime_label.setText(self.t("runtime_total", total=fmt_hm(dur_s)))
+                self.runtime_label.show()
             if probe_info["videos"]:
                 v = probe_info["videos"][0]
                 res_txt = f" {v['width']}×{v['height']}" if v.get("height") else ""

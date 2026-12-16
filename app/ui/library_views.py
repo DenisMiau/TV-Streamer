@@ -393,6 +393,7 @@ class PosterGridView(QWidget):
     item_activated = Signal(str)
     item_play_pc = Signal(str)
     item_context_menu = Signal(str, object)
+    series_context_menu = Signal(object, object)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -621,7 +622,9 @@ class PosterGridView(QWidget):
             self.item_selected.emit(entry["path"])
 
     def _on_card_context(self, entry: dict, global_pos):
-        if not entry.get("is_series"):
+        if entry.get("is_series"):
+            self.series_context_menu.emit(entry, global_pos)
+        else:
             self.item_context_menu.emit(entry["path"], global_pos)
 
     def _close_series(self):

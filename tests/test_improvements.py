@@ -1122,6 +1122,13 @@ javascript:alert(1)
     assert "--extraintf=http" in cmd and "--http-host=127.0.0.1" in cmd and "--http-port=8089" in cmd
     assert "--start-time=125" in cmd and "--sub-track=2" in cmd and cmd[-1].endswith("Film.mkv")
 
+    # Runtime compact formatting (total + content vs credits)
+    from app.ui.main_window import fmt_hm
+    assert fmt_hm(6840) == "1h 54m"
+    assert fmt_hm(3360) == "56m"
+    assert fmt_hm(480) == "8m"
+    assert fmt_hm(3600) == "1h"
+
 
 if __name__ == "__main__":
     test_lan_ip()
